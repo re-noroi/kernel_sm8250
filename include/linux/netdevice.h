@@ -2375,6 +2375,10 @@ static inline struct sk_buff *call_gro_receive_sk(gro_receive_sk_t cb,
 
 struct packet_type {
 	__be16			type;	/* This is really htons(ether_type). */
+#ifndef __GENKSYMS__
+	/* Use the padding before dev without changing module symbol CRCs. */
+	bool			ignore_outgoing;
+#endif
 	struct net_device	*dev;	/* NULL is wildcarded here	     */
 	int			(*func) (struct sk_buff *,
 					 struct net_device *,
