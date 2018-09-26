@@ -3766,6 +3766,22 @@ EXPORT_SYMBOL(blk_finish_plug);
 
 #ifdef CONFIG_PM
 /**
+ * blk_pm_runtime_init_autosuspend - opt a request queue into runtime PM
+ * @q: request queue whose driver supports PM-only command submission
+ * @dev: device held active or still disabled during setup
+ * @delay: autosuspend delay in milliseconds
+ */
+void blk_pm_runtime_init_autosuspend(struct request_queue *q,
+				     struct device *dev, int delay)
+{
+	q->dev = dev;
+	q->rpm_status = RPM_ACTIVE;
+	pm_runtime_set_autosuspend_delay(dev, delay);
+	pm_runtime_use_autosuspend(dev);
+}
+EXPORT_SYMBOL_GPL(blk_pm_runtime_init_autosuspend);
+
+/**
  * blk_pm_runtime_init - Block layer runtime PM initialization routine
  * @q: the queue of the device
  * @dev: the device the queue belongs to
@@ -3788,16 +3804,13 @@ EXPORT_SYMBOL(blk_finish_plug);
  */
 void blk_pm_runtime_init(struct request_queue *q, struct device *dev)
 {
-	/* Don't enable runtime PM for blk-mq until it is ready */
+	/* MQ drivers must explicitly opt into request-based runtime PM. */
 	if (q->mq_ops) {
 		pm_runtime_disable(dev);
 		return;
 	}
 
-	q->dev = dev;
-	q->rpm_status = RPM_ACTIVE;
-	pm_runtime_set_autosuspend_delay(q->dev, -1);
-	pm_runtime_use_autosuspend(q->dev);
+	blk_pm_runtime_init_autosuspend(q, dev, -1);
 }
 EXPORT_SYMBOL(blk_pm_runtime_init);
 
