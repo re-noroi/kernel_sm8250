@@ -1967,8 +1967,14 @@ int bpf_prog_array_copy_info(struct bpf_prog_array __rcu *array,
 
 static void bpf_free_cgroup_storage(struct bpf_prog_aux *aux)
 {
-	if (aux->cgroup_storage)
-		bpf_cgroup_storage_release(aux, aux->cgroup_storage);
+	enum bpf_cgroup_storage_type stype;
+
+	for_each_cgroup_storage_type(stype) {
+		if (!aux->cgroup_storage[stype])
+			continue;
+		bpf_cgroup_storage_release(aux,
+					   aux->cgroup_storage[stype]);
+	}
 }
 
 static void bpf_free_used_maps(struct bpf_prog_aux *aux)
