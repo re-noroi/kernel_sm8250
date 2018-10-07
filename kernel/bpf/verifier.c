@@ -11513,6 +11513,9 @@ int bpf_check(struct bpf_prog **prog, union bpf_attr *attr,
 	ret = do_check_subprogs(env);
 	ret = ret ?: do_check_main(env);
 
+	if (ret == 0 && bpf_prog_is_dev_bound(env->prog->aux))
+		ret = bpf_prog_offload_finalize(env);
+
 skip_full_check:
 	kvfree(env->explored_states);
 
