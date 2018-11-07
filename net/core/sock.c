@@ -619,6 +619,8 @@ static int sock_setbindtodevice(struct sock *sk, sockptr_t optval, int optlen)
 
 	lock_sock(sk);
 	sk->sk_bound_dev_if = index;
+	if (sk->sk_prot->rehash)
+		sk->sk_prot->rehash(sk);
 	sk_dst_reset(sk);
 	release_sock(sk);
 
