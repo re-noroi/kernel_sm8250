@@ -82,6 +82,10 @@ int bpf_object__section_size(const struct bpf_object *obj, const char *name,
 			     __u32 *size);
 int bpf_object__variable_offset(const struct bpf_object *obj, const char *name,
 				__u32 *off);
+int bpf_object__pin_maps(struct bpf_object *obj, const char *path);
+int bpf_object__unpin_maps(struct bpf_object *obj, const char *path);
+int bpf_object__pin_programs(struct bpf_object *obj, const char *path);
+int bpf_object__unpin_programs(struct bpf_object *obj, const char *path);
 int bpf_object__pin(struct bpf_object *object, const char *path);
 void bpf_object__close(struct bpf_object *object);
 
@@ -133,6 +137,9 @@ struct bpf_program *bpf_program__next(struct bpf_program *prog,
 typedef void (*bpf_program_clear_priv_t)(struct bpf_program *,
 					 void *);
 
+struct bpf_program *bpf_program__prev(struct bpf_program *prog,
+				      const struct bpf_object *obj);
+
 int bpf_program__set_priv(struct bpf_program *prog, void *priv,
 			  bpf_program_clear_priv_t clear_priv);
 
@@ -145,6 +152,10 @@ const char *bpf_program__title(struct bpf_program *prog, bool needs_copy);
 int bpf_program__fd(struct bpf_program *prog);
 int bpf_program__pin_instance(struct bpf_program *prog, const char *path,
 			      int instance);
+int bpf_program__unpin_instance(struct bpf_program *prog,
+				const char *path,
+				int instance);
+int bpf_program__unpin(struct bpf_program *prog, const char *path);
 int bpf_program__pin(struct bpf_program *prog, const char *path);
 
 struct bpf_link;
@@ -286,6 +297,9 @@ bpf_map__next(struct bpf_map *map, struct bpf_object *obj);
 	     (pos) = bpf_map__next((pos), (obj)))
 
 int bpf_map__fd(struct bpf_map *map);
+struct bpf_map *
+bpf_map__prev(struct bpf_map *map, struct bpf_object *obj);
+
 const struct bpf_map_def *bpf_map__def(struct bpf_map *map);
 const char *bpf_map__name(struct bpf_map *map);
 __u32 bpf_map__btf_key_type_id(const struct bpf_map *map);
@@ -302,6 +316,7 @@ int bpf_map__reuse_fd(struct bpf_map *map, int fd);
 bool bpf_map__is_offload_neutral(struct bpf_map *map);
 bool bpf_map__is_internal(struct bpf_map *map);
 void bpf_map__set_ifindex(struct bpf_map *map, __u32 ifindex);
+int bpf_map__unpin(struct bpf_map *map, const char *path);
 int bpf_map__pin(struct bpf_map *map, const char *path);
 
 int bpf_map__set_inner_map_fd(struct bpf_map *map, int fd);
