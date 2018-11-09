@@ -39,6 +39,7 @@
 #include <linux/bpf_verifier.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
+#include <linux/mutex.h>
 #include <linux/rhashtable.h>
 #include <linux/skbuff.h>
 #include <linux/types.h>
@@ -128,6 +129,7 @@ enum pkt_vec {
  * @maps_in_use:	number of currently offloaded maps
  * @map_elems_in_use:	number of elements allocated to offloaded maps
  *
+ * @maps_neutral_lock: serializes neutral map updates across translations
  * @maps_neutral:	hash table of offload-neutral maps (on pointer)
  *
  * @adjust_head:	adjust head capability
@@ -171,6 +173,7 @@ struct nfp_app_bpf {
 	unsigned int maps_in_use;
 	unsigned int map_elems_in_use;
 
+	struct mutex maps_neutral_lock;
 	struct rhashtable maps_neutral;
 
 	struct nfp_bpf_cap_adjust_head {

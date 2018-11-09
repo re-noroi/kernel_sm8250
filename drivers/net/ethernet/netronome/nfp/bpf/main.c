@@ -443,6 +443,7 @@ static int nfp_bpf_init(struct nfp_app *app)
 	init_waitqueue_head(&bpf->cmsg_wq);
 	INIT_LIST_HEAD(&bpf->map_list);
 
+	mutex_init(&bpf->maps_neutral_lock);
 	err = rhashtable_init(&bpf->maps_neutral, &nfp_bpf_maps_neutral_params);
 	if (err)
 		goto err_free_bpf;
@@ -461,6 +462,7 @@ static int nfp_bpf_init(struct nfp_app *app)
 err_free_neutral_maps:
 	rhashtable_destroy(&bpf->maps_neutral);
 err_free_bpf:
+	mutex_destroy(&bpf->maps_neutral_lock);
 	kfree(bpf);
 	return err;
 }
@@ -480,6 +482,7 @@ static void nfp_bpf_clean(struct nfp_app *app)
 	WARN_ON(bpf->maps_in_use || bpf->map_elems_in_use);
 	rhashtable_free_and_destroy(&bpf->maps_neutral,
 				    nfp_check_rhashtable_empty, NULL);
+	mutex_destroy(&bpf->maps_neutral_lock);
 	kfree(bpf);
 }
 
