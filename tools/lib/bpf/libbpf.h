@@ -269,6 +269,8 @@ bool bpf_map__is_offload_neutral(struct bpf_map *map);
 void bpf_map__set_ifindex(struct bpf_map *map, __u32 ifindex);
 int bpf_map__pin(struct bpf_map *map, const char *path);
 
+int bpf_map__set_inner_map_fd(struct bpf_map *map, int fd);
+
 long libbpf_get_error(const void *ptr);
 
 struct bpf_prog_load_attr {
