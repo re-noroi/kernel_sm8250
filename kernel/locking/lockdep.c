@@ -3836,9 +3836,9 @@ static int check_wait_context(struct task_struct *curr, struct held_lock *next)
 /*
  * Initialize a lock instance's lock-class mapping info:
  */
-static void __lockdep_init_map_waits(struct lockdep_map *lock, const char *name,
-					struct lock_class_key *key, int subclass,
-					short inner, short outer)
+void lockdep_init_map_waits(struct lockdep_map *lock, const char *name,
+			    struct lock_class_key *key, int subclass,
+			    short inner, short outer)
 {
 	int i;
 
@@ -3900,12 +3900,6 @@ static void __lockdep_init_map_waits(struct lockdep_map *lock, const char *name,
 		lockdep_recursion_finish();
 		raw_local_irq_restore(flags);
 	}
-}
-
-void lockdep_init_map_waits(struct lockdep_map *lock, const char *name,
-		      struct lock_class_key *key, int subclass)
-{
-	__lockdep_init_map_waits(lock, name, key, subclass);
 }
 EXPORT_SYMBOL_GPL(lockdep_init_map_waits);
 
