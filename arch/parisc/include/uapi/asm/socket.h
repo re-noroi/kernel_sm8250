@@ -109,4 +109,6 @@
 
 #define SO_NETNS_COOKIE		0x4045
 
+#define SO_BINDTOIFINDEX	0x4037
+
 #endif /* _UAPI_ASM_SOCKET_H */

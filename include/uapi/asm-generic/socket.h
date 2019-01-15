@@ -112,4 +112,6 @@
 
 #define SO_NETNS_COOKIE		71
 
+#define SO_BINDTOIFINDEX	62
+
 #endif /* __ASM_GENERIC_SOCKET_H */
