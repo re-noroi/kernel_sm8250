@@ -316,5 +316,6 @@ int bpf_perf_event_read_simple(void *mem, unsigned long size,
  * to adjust that limit with setrlimit().
  */
 bool bpf_probe_prog_type(enum bpf_prog_type prog_type, __u32 ifindex);
+bool bpf_probe_map_type(enum bpf_map_type map_type, __u32 ifindex);
 
 #endif
