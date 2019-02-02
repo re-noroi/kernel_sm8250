@@ -4,6 +4,7 @@ include include/uapi/asm-generic/Kbuild.asm
 
 generated-y += unistd_32.h
 generated-y += unistd_64.h
+generic-y += socket.h
 
 generic-y += errno.h
 generic-y += fcntl.h
