@@ -29,6 +29,8 @@
 #include <linux/pid.h>
 #include <linux/nsproxy.h>
 #include <linux/slab.h>
+#include <linux/errqueue.h>
+#include <linux/time.h>
 
 #include <linux/uaccess.h>
 
@@ -266,6 +268,19 @@ efault:
 	return -EFAULT;
 }
 EXPORT_SYMBOL(put_cmsg);
+
+void put_cmsg_scm_timestamping(struct msghdr *msg,
+			       struct scm_timestamping_internal *tss_internal)
+{
+	struct scm_timestamping tss;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(tss.ts); i++)
+		tss.ts[i] = timespec64_to_timespec(tss_internal->ts[i]);
+
+	put_cmsg(msg, SOL_SOCKET, SO_TIMESTAMPING_OLD, sizeof(tss), &tss);
+}
+EXPORT_SYMBOL(put_cmsg_scm_timestamping);
 
 int __scm_install_fd(struct file *file, int __user *ufd, unsigned int o_flags)
 {
