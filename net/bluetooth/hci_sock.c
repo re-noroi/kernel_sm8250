@@ -1447,7 +1447,7 @@ static void hci_sock_cmsg(struct sock *sk, struct msghdr *msg,
 #ifdef CONFIG_COMPAT
 		struct compat_timeval ctv;
 #endif
-		struct timeval tv;
+		struct __kernel_old_timeval tv;
 		void *data;
 		int len;
 
