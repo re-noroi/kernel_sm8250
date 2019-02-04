@@ -58,6 +58,10 @@ int btf__fd(const struct btf *btf);
 const void *btf__get_raw_data(const struct btf *btf, __u32 *size);
 const char *btf__name_by_offset(const struct btf *btf, __u32 offset);
 int btf__get_from_id(__u32 id, struct btf **btf);
+int btf__get_map_kv_tids(const struct btf *btf, char *map_name,
+			 __u32 expected_key_size,
+			 __u32 expected_value_size,
+			 __u32 *key_type_id, __u32 *value_type_id);
 
 struct btf_ext *btf_ext__new(const __u8 *data, __u32 size);
 void btf_ext__free(struct btf_ext *btf_ext);
