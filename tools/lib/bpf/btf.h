@@ -54,11 +54,14 @@ struct btf *btf__new(__u8 *data, __u32 size);
 int btf__finalize_data(struct bpf_object *obj, struct btf *btf);
 int btf__load(struct btf *btf);
 __s32 btf__find_by_name(const struct btf *btf, const char *type_name);
+__u32 btf__get_nr_types(const struct btf *btf);
 const struct btf_type *btf__type_by_id(const struct btf *btf, __u32 id);
 __s64 btf__resolve_size(const struct btf *btf, __u32 type_id);
 int btf__resolve_type(const struct btf *btf, __u32 type_id);
 int btf__fd(const struct btf *btf);
 const void *btf__get_raw_data(const struct btf *btf, __u32 *size);
+void btf__get_strings(const struct btf *btf, const char **strings,
+		      __u32 *str_len);
 const char *btf__name_by_offset(const struct btf *btf, __u32 offset);
 int btf__get_from_id(__u32 id, struct btf **btf);
 int btf__get_map_kv_tids(const struct btf *btf, const char *map_name,
