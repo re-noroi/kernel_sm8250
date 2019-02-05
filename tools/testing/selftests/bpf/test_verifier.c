@@ -13522,6 +13522,7 @@ static struct bpf_test tests[] = {
 		.result_unpriv = REJECT,
 		.errstr_unpriv = "",
 		.prog_type = BPF_PROG_TYPE_CGROUP_SKB,
+		.flags = F_NEEDS_EFFICIENT_UNALIGNED_ACCESS,
 	},
 	{
 		"spin_lock: test4 direct ld/st",
@@ -13551,6 +13552,7 @@ static struct bpf_test tests[] = {
 		.result_unpriv = REJECT,
 		.errstr_unpriv = "",
 		.prog_type = BPF_PROG_TYPE_CGROUP_SKB,
+		.flags = F_NEEDS_EFFICIENT_UNALIGNED_ACCESS,
 	},
 	{
 		"spin_lock: test5 call within a locked region",
@@ -13909,6 +13911,7 @@ static struct bpf_test tests[] = {
 			  .data64 = { ~0ULL, }
 			},
 		},
+		.flags = F_NEEDS_EFFICIENT_UNALIGNED_ACCESS,
 	},
 	{
 		"jset: sign-extend",
@@ -13937,6 +13940,7 @@ static struct bpf_test tests[] = {
 		.result = ACCEPT,
 		.retval = 2,
 		.data = { 1, 0, 0, 0, 0, 0, 0, 1, },
+		.flags = F_NEEDS_EFFICIENT_UNALIGNED_ACCESS,
 	},
 	{
 		"jset: known const compare",
