@@ -375,8 +375,6 @@ void btf__free(struct btf *btf)
 
 struct btf *btf__new(__u8 *data, __u32 size)
 {
-	__u32 log_buf_size = 0;
-	char *log_buf = NULL;
 	struct btf *btf;
 	int err;
 
@@ -394,6 +392,34 @@ struct btf *btf__new(__u8 *data, __u32 size)
 
 	memcpy(btf->data, data, size);
 	btf->data_size = size;
+
+	err = btf_parse_hdr(btf);
+	if (err)
+		goto done;
+
+	err = btf_parse_str_sec(btf);
+	if (err)
+		goto done;
+
+	err = btf_parse_type_sec(btf);
+
+done:
+	if (err) {
+		btf__free(btf);
+		return ERR_PTR(err);
+	}
+
+	return btf;
+}
+
+int btf__load(struct btf *btf)
+{
+	__u32 log_buf_size = 0;
+	char *log_buf = NULL;
+	int err = 0;
+
+	if (btf->fd >= 0)
+		return -EEXIST;
 
 retry_load:
 	if (log_buf_size) {
@@ -422,26 +448,9 @@ retry_load:
 			pr_warning("%s\n", log_buf);
 		goto done;
 	}
-
-	err = btf_parse_hdr(btf);
-	if (err)
-		goto done;
-
-	err = btf_parse_str_sec(btf);
-	if (err)
-		goto done;
-
-	err = btf_parse_type_sec(btf);
-
 done:
 	free(log_buf);
-
-	if (err) {
-		btf__free(btf);
-		return ERR_PTR(err);
-	}
-
-	return btf;
+	return err;
 }
 
 int btf__fd(const struct btf *btf)
