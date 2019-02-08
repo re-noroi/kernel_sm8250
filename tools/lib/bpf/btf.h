@@ -59,8 +59,9 @@ const void *btf__get_raw_data(const struct btf *btf, __u32 *size);
 const char *btf__name_by_offset(const struct btf *btf, __u32 offset);
 int btf__get_from_id(__u32 id, struct btf **btf);
 
-struct btf_ext *btf_ext__new(__u8 *data, __u32 size);
+struct btf_ext *btf_ext__new(const __u8 *data, __u32 size);
 void btf_ext__free(struct btf_ext *btf_ext);
+const void *btf_ext__get_raw_data(const struct btf_ext *btf_ext, __u32 *size);
 int btf_ext__reloc_func_info(const struct btf *btf,
 			     const struct btf_ext *btf_ext,
 			     const char *sec_name, __u32 insns_cnt,
