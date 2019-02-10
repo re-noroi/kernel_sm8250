@@ -61,10 +61,15 @@ struct bpf_reg_state {
 	 * offset, so they can share range knowledge.
 	 * For PTR_TO_MAP_VALUE_OR_NULL this is used to share which map value we
 	 * came from, when one is tested for != NULL.
-	 * For PTR_TO_SOCKET this is used to share which pointers retain the
-	 * same reference to the socket, to determine proper reference freeing.
+	 * For nullable socket pointers, this identifies copies that share
+	 * the result of a NULL check.
 	 */
 	u32 id;
+	/* A fullsock cast has its own nullable id, but shares ownership
+	 * with the lookup result. Release invalidates all aliases, including
+	 * spills. A borrowed skb->sk has no reference to release.
+	 */
+	u32 ref_obj_id;
 	/* For scalar types (SCALAR_VALUE), this represents our knowledge of
 	 * the actual value.
 	 * For pointer types, this represents the variable part of the offset
