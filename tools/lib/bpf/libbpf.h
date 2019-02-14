@@ -90,6 +90,9 @@ int bpf_object__load(struct bpf_object *obj);
 int bpf_object__unload(struct bpf_object *obj);
 const char *bpf_object__name(const struct bpf_object *obj);
 unsigned int bpf_object__kversion(struct bpf_object *obj);
+
+struct btf;
+struct btf *bpf_object__btf(struct bpf_object *obj);
 int bpf_object__btf_fd(const struct bpf_object *obj);
 
 struct bpf_program *
