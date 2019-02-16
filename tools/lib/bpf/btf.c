@@ -18,7 +18,8 @@
 #include "libbpf.h"
 #include "libbpf_internal.h"
 
-#define BTF_MAX_NR_TYPES 65535
+#define BTF_MAX_NR_TYPES 0x7fffffffU
+#define BTF_MAX_STR_OFFSET 0x7fffffffU
 
 #define IS_MODIFIER(k) (((k) == BTF_KIND_TYPEDEF) || \
 		((k) == BTF_KIND_VOLATILE) || \
@@ -188,7 +189,7 @@ static int btf_parse_str_sec(struct btf *btf)
 
 	if (btf->base_btf && !hdr->str_len)
 		return 0;
-	if (!hdr->str_len || hdr->str_len - 1 > BTF_MAX_NAME_OFFSET ||
+	if (!hdr->str_len || hdr->str_len - 1 > BTF_MAX_STR_OFFSET ||
 	    (!btf->base_btf && start[0]) || end[-1]) {
 		pr_debug("Invalid BTF string section\n");
 		return -EINVAL;
