@@ -69,6 +69,7 @@
 #include <net/flow.h>
 #include <net/arp.h>
 #include <net/ipv6.h>
+#include <net/ipv6_stubs.h>
 #include <net/net_namespace.h>
 #include <linux/seg6_local.h>
 #include <net/seg6.h>
