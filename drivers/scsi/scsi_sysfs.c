@@ -10,6 +10,7 @@
 #include <linux/slab.h>
 #include <linux/init.h>
 #include <linux/blkdev.h>
+#include <linux/blk-mq.h>
 #include <linux/device.h>
 #include <linux/pm_runtime.h>
 
@@ -783,6 +784,9 @@ store_state_field(struct device *dev, struct device_attribute *attr,
 
 	mutex_lock(&sdev->state_mutex);
 	ret = scsi_device_set_state(sdev, state);
+	/* BLK_STS_DEV_RESOURCE leaves the restart to the device. */
+	if (!ret && state == SDEV_RUNNING && sdev->request_queue->mq_ops)
+		blk_mq_run_hw_queues(sdev->request_queue, true);
 	mutex_unlock(&sdev->state_mutex);
 
 	return ret == 0 ? count : -EINVAL;
