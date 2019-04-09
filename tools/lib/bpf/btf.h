@@ -13,6 +13,8 @@ struct btf;
 struct btf_ext;
 struct btf_type;
 
+struct bpf_object;
+
 /*
  * The .BTF.ext ELF section layout defined as
  *   struct btf_ext_header
@@ -49,6 +51,7 @@ struct btf_ext_header {
 
 void btf__free(struct btf *btf);
 struct btf *btf__new(__u8 *data, __u32 size);
+int btf__finalize_data(struct bpf_object *obj, struct btf *btf);
 int btf__load(struct btf *btf);
 __s32 btf__find_by_name(const struct btf *btf, const char *type_name);
 const struct btf_type *btf__type_by_id(const struct btf *btf, __u32 id);
