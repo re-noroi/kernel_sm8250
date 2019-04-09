@@ -512,6 +512,8 @@ static int map_check_btf(struct bpf_map *map, const struct btf *btf,
 	if (map_value_has_spin_lock(map)) {
 		if (!capable(CAP_SYS_ADMIN))
 			return -EPERM;
+		if (map->map_flags & (BPF_F_RDONLY_PROG | BPF_F_WRONLY_PROG))
+			return -EACCES;
 		if (map->map_type != BPF_MAP_TYPE_HASH &&
 		    map->map_type != BPF_MAP_TYPE_ARRAY &&
 		    map->map_type != BPF_MAP_TYPE_CGROUP_STORAGE)
