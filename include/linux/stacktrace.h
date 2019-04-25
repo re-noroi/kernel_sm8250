@@ -8,6 +8,10 @@ struct task_struct;
 struct pt_regs;
 
 #ifdef CONFIG_STACKTRACE
+unsigned int stack_trace_save_tsk(struct task_struct *task,
+				  unsigned long *store, unsigned int size,
+				  unsigned int skipnr);
+
 struct stack_trace {
 	unsigned int nr_entries, max_entries;
 	unsigned long *entries;
