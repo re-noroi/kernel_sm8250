@@ -59,6 +59,9 @@ process_fetch_insn(struct fetch_insn *code, struct pt_regs *regs,
 static nokprobe_inline int fetch_store_strlen(unsigned long addr);
 static nokprobe_inline int
 fetch_store_string(unsigned long addr, void *dest, void *base);
+static nokprobe_inline int fetch_store_strlen_user(unsigned long addr);
+static nokprobe_inline int
+fetch_store_string_user(unsigned long addr, void *dest, void *base);
 static nokprobe_inline int
 probe_mem_read(void *dest, void *src, size_t size);
 
@@ -82,6 +85,8 @@ process_fetch_insn_bottom(struct fetch_insn *code, unsigned long val,
 	if (unlikely(!dest)) {
 		if (code->op == FETCH_OP_ST_STRING)
 			return fetch_store_strlen(val + code->offset);
+		else if (code->op == FETCH_OP_ST_USTRING)
+			return fetch_store_strlen_user(val + code->offset);
 		else
 			return -EILSEQ;
 	}
@@ -95,6 +100,9 @@ process_fetch_insn_bottom(struct fetch_insn *code, unsigned long val,
 		break;
 	case FETCH_OP_ST_STRING:
 		ret = fetch_store_string(val + code->offset, dest, base);
+		break;
+	case FETCH_OP_ST_USTRING:
+		ret = fetch_store_string_user(val + code->offset, dest, base);
 		break;
 	default:
 		return -EILSEQ;
