@@ -159,6 +159,7 @@ struct bpf_id_pair {
 struct bpf_verifier_state {
 	/* call stack tracking */
 	struct bpf_func_state *frame[MAX_CALL_FRAMES];
+	u32 insn_idx;
 	u32 curframe;
 	/* Direct values use ID zero; the map still identifies the lock. */
 	struct {
