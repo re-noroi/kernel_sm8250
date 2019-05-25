@@ -14,6 +14,7 @@ feature
 test_libbpf_open
 test_sock
 test_sockopt
+test_cgroup_attach
 test_sock_addr
 urandom_read
 test_btf
