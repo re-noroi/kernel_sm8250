@@ -323,4 +323,20 @@ bool bpf_probe_map_type(enum bpf_map_type map_type, __u32 ifindex);
 bool bpf_probe_helper(enum bpf_func_id id,
 		      enum bpf_prog_type prog_type, __u32 ifindex);
 
+/*
+ * A helper function to get the number of possible CPUs before looking up
+ * per-CPU maps. Negative errno is returned on failure.
+ *
+ * Example usage:
+ *
+ *     int ncpus = libbpf_num_possible_cpus();
+ *     if (ncpus < 0) {
+ *          // error handling
+ *     }
+ *     long values[ncpus];
+ *     bpf_map_lookup_elem(per_cpu_map_fd, key, values);
+ *
+ */
+int libbpf_num_possible_cpus(void);
+
 #endif
