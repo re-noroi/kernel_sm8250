@@ -14,9 +14,6 @@
 #include "libbpf.h"
 #include "libbpf_internal.h"
 
-#define max(a, b) ((a) > (b) ? (a) : (b))
-#define min(a, b) ((a) < (b) ? (a) : (b))
-
 #define BTF_MAX_NR_TYPES 65535
 
 #define IS_MODIFIER(k) (((k) == BTF_KIND_TYPEDEF) || \

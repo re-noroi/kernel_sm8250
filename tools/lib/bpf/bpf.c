@@ -26,14 +26,15 @@
 #include <memory.h>
 #include <unistd.h>
 #include <asm/unistd.h>
+#include <errno.h>
 #include <linux/bpf.h>
 #include "bpf.h"
 #include "libbpf.h"
+#include "libbpf_internal.h"
 #include "nlattr.h"
 #include <linux/rtnetlink.h>
 #include <linux/if_link.h>
 #include <sys/socket.h>
-#include <errno.h>
 
 #ifndef SOL_NETLINK
 #define SOL_NETLINK 270
@@ -59,10 +60,6 @@
 # else
 #  error __NR_bpf not defined. libbpf does not support your arch.
 # endif
-#endif
-
-#ifndef min
-#define min(x, y) ((x) < (y) ? (x) : (y))
 #endif
 
 static inline __u64 ptr_to_u64(const void *ptr)
