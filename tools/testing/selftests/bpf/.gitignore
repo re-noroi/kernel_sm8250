@@ -13,6 +13,7 @@ test_verifier_log
 feature
 test_libbpf_open
 test_sock
+test_sockopt
 test_sock_addr
 urandom_read
 test_btf
