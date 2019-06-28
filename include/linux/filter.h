@@ -644,7 +644,7 @@ struct sk_msg_buff {
 };
 
 struct bpf_redirect_info {
-	u32 ifindex;
+	u32 tgt_index;
 	u32 flags;
 	struct bpf_map *map;
 	struct bpf_map *map_to_flush;
