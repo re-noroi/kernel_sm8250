@@ -138,6 +138,10 @@ int bpf_program__pin_instance(struct bpf_program *prog, const char *path,
 			      int instance);
 int bpf_program__pin(struct bpf_program *prog, const char *path);
 
+struct bpf_link;
+
+int bpf_link__destroy(struct bpf_link *link);
+
 struct bpf_insn;
 
 /*
