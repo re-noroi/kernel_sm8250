@@ -1821,12 +1821,14 @@ bpf_object__populate_internal_map(struct bpf_object *obj, struct bpf_map *map)
 static int
 bpf_object__create_maps(struct bpf_object *obj)
 {
+	int nr_cpus = 0;
 	unsigned int i;
 	int err;
 
 	for (i = 0; i < obj->nr_maps; i++) {
 		LIBBPF_OPTS(bpf_map_create_opts, create_attr);
 		const char *map_name = NULL;
+		__u32 max_entries;
 		struct bpf_map *map = &obj->maps[i];
 		struct bpf_map_def *def = &map->def;
 		char *cp, errmsg[STRERR_BUFSIZE];
@@ -1843,6 +1845,22 @@ bpf_object__create_maps(struct bpf_object *obj)
 		create_attr.map_ifindex = map->map_ifindex;
 		create_attr.map_flags = def->map_flags;
 		create_attr.map_extra = map->map_extra;
+		if (def->type == BPF_MAP_TYPE_PERF_EVENT_ARRAY &&
+		    !def->max_entries) {
+			if (!nr_cpus)
+				nr_cpus = libbpf_num_possible_cpus();
+			if (nr_cpus < 0) {
+				pr_warning("failed to determine number of system CPUs: %d\n",
+					   nr_cpus);
+				err = nr_cpus;
+				goto err_out;
+			}
+			pr_debug("map '%s': setting size to %d\n",
+				 map->name, nr_cpus);
+			max_entries = nr_cpus;
+		} else {
+			max_entries = def->max_entries;
+		}
 		create_attr.btf_fd = 0;
 		create_attr.btf_key_type_id = 0;
 		create_attr.btf_value_type_id = 0;
@@ -1858,12 +1876,13 @@ bpf_object__create_maps(struct bpf_object *obj)
 
 		*pfd = bpf_map_create(def->type, map_name,
 				      def->key_size, def->value_size,
-				      def->max_entries, &create_attr);
+				      max_entries, &create_attr);
 		if (*pfd < 0 && (create_attr.btf_key_type_id ||
 				 create_attr.btf_value_type_id)) {
-			cp = libbpf_strerror_r(errno, errmsg, sizeof(errmsg));
-			pr_warning("Error in bpf_create_map_xattr(%s):%s(%d). Retrying without BTF.\n",
-				   map->name, cp, errno);
+			err = -errno;
+			cp = libbpf_strerror_r(err, errmsg, sizeof(errmsg));
+			pr_warning("Error in bpf_map_create(%s):%s(%d). Retrying without BTF.\n",
+				   map->name, cp, err);
 			create_attr.btf_fd = 0;
 			create_attr.btf_key_type_id = 0;
 			create_attr.btf_value_type_id = 0;
@@ -1871,17 +1890,17 @@ bpf_object__create_maps(struct bpf_object *obj)
 			map->btf_value_type_id = 0;
 			*pfd = bpf_map_create(def->type, map_name,
 					      def->key_size, def->value_size,
-					      def->max_entries, &create_attr);
+					      max_entries, &create_attr);
 		}
 
 		if (*pfd < 0) {
 			size_t j;
 
-			err = *pfd;
+			err = -errno;
 err_out:
-			cp = libbpf_strerror_r(errno, errmsg, sizeof(errmsg));
-			pr_warning("failed to create map (name: '%s'): %s\n",
-				   map->name, cp);
+			cp = libbpf_strerror_r(err, errmsg, sizeof(errmsg));
+			pr_warning("failed to create map (name: '%s'): %s(%d)\n",
+				   map->name, cp, err);
 			for (j = 0; j < i; j++)
 				zclose(obj->maps[j].fd);
 			return err;
