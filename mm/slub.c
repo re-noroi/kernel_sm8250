@@ -3135,6 +3135,10 @@ int build_detached_freelist(struct kmem_cache *s, size_t size,
 		df->s = page->slab_cache;
 	} else {
 		df->s = cache_from_obj(s, object); /* Support for memcg */
+		if (unlikely(!df->s)) {
+			p[size] = NULL;
+			return size;
+		}
 	}
 
 	/* Start new detached freelist */
