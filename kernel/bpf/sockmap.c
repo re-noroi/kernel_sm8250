@@ -1780,6 +1780,8 @@ static void sock_map_free(struct bpf_map *map)
 	raw_spin_unlock_bh(&stab->lock);
 	rcu_read_unlock();
 
+	/* A concurrent close may have popped its entry before unlink. */
+	synchronize_rcu();
 	sock_map_remove_complete(stab);
 }
 
