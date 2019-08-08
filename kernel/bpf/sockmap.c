@@ -1035,13 +1035,17 @@ out:
 
 static int bpf_tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 {
-	int flags = msg->msg_flags | MSG_NO_SHARED_FRAGS;
 	struct sk_msg_buff md = {0};
 	unsigned int sg_copy = 0;
 	struct smap_psock *psock;
 	int copied = 0, err = 0;
 	struct scatterlist *sg;
 	long timeo;
+	int flags;
+
+	/* Don't let internal do_tcp_sendpages() flags through */
+	flags = (msg->msg_flags & ~MSG_SENDPAGE_DECRYPTED);
+	flags |= MSG_NO_SHARED_FRAGS;
 
 	/* Its possible a sock event or user removed the psock _but_ the ops
 	 * have not been reprogrammed yet so we get here. In this case fallback

@@ -102,11 +102,17 @@ int tls_push_sg(struct sock *sk,
 		u16 first_offset,
 		int flags)
 {
-	int sendpage_flags = flags | MSG_SENDPAGE_NOTLAST;
+	int sendpage_flags;
 	int ret = 0;
 	struct page *p;
 	size_t size;
 	int offset = first_offset;
+
+	/* Initial sends and partial-record retries share this path. */
+	flags &= ~MSG_SENDPAGE_DECRYPTED;
+	if (ctx->tx_conf == TLS_HW)
+		flags |= MSG_SENDPAGE_DECRYPTED;
+	sendpage_flags = flags | MSG_SENDPAGE_NOTLAST;
 
 	size = sg->length - offset;
 	offset += sg->offset;
