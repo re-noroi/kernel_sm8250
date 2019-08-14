@@ -5,6 +5,7 @@
 
 struct sock;
 
+int bpf_sk_storage_clone(const struct sock *sk, struct sock *newsk);
 void bpf_sk_storage_free(struct sock *sk);
 
 extern const struct bpf_func_proto bpf_sk_storage_get_proto;
