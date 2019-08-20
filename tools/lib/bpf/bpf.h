@@ -173,6 +173,7 @@ int bpf_prog_test_run(int prog_fd, int repeat, void *data, __u32 size,
 		      __u32 *duration);
 int bpf_prog_get_next_id(__u32 start_id, __u32 *next_id);
 int bpf_map_get_next_id(__u32 start_id, __u32 *next_id);
+int bpf_btf_get_next_id(__u32 start_id, __u32 *next_id);
 int bpf_prog_get_fd_by_id(__u32 id);
 int bpf_map_get_fd_by_id(__u32 id);
 int bpf_btf_get_fd_by_id(__u32 id);
