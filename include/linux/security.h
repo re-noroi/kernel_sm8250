@@ -244,6 +244,7 @@ static inline void security_free_mnt_opts(struct security_mnt_opts *opts)
 
 /* prototypes */
 extern int security_init(void);
+extern int early_security_init(void);
 
 /* Security operations */
 int security_binder_set_context_mgr(const struct cred *mgr);
@@ -472,6 +473,11 @@ static inline void security_free_mnt_opts(struct security_mnt_opts *opts)
  */
 
 static inline int security_init(void)
+{
+	return 0;
+}
+
+static inline int early_security_init(void)
 {
 	return 0;
 }
