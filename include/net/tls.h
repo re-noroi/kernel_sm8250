@@ -39,6 +39,7 @@
 #include <linux/crypto.h>
 #include <linux/socket.h>
 #include <linux/tcp.h>
+#include <linux/rcupdate.h>
 #include <net/tcp.h>
 #include <net/strparser.h>
 
@@ -222,6 +223,7 @@ struct tls_context {
 	int  (*hash)(struct sock *sk);
 	void (*unhash)(struct sock *sk);
 	struct proto *sk_proto;
+	struct rcu_head rcu;
 };
 
 struct tls_offload_context_rx {
@@ -239,7 +241,7 @@ struct tls_offload_context_rx {
 	(ALIGN(sizeof(struct tls_offload_context_rx), sizeof(void *)) + \
 	 TLS_DRIVER_STATE_SIZE)
 
-void tls_ctx_free(struct tls_context *ctx);
+void tls_ctx_free(struct sock *sk, struct tls_context *ctx);
 int wait_on_pending_writer(struct sock *sk, long *timeo);
 int tls_sk_query(struct sock *sk, int optname, char __user *optval,
 		int __user *optlen);
@@ -407,7 +409,10 @@ static inline struct tls_context *tls_get_ctx(const struct sock *sk)
 {
 	struct inet_connection_sock *icsk = inet_csk(sk);
 
-	return icsk->icsk_ulp_data;
+	/* Use RCU on icsk_ulp_data only for sock diag code,
+	 * TLS data path doesn't need rcu_dereference().
+	 */
+	return (__force void *)icsk->icsk_ulp_data;
 }
 
 static inline struct tls_sw_context_rx *tls_sw_ctx_rx(
