@@ -15132,6 +15132,23 @@ static struct bpf_test tests[] = {
 		.prog_type = BPF_PROG_TYPE_XDP,
 		.retval = 55,
 	},
+	{
+		"taken loop with back jump to 1st insn, 2",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_1, 10),
+			BPF_MOV64_IMM(BPF_REG_2, 0),
+			BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 1, 0, 1),
+			BPF_EXIT_INSN(),
+			BPF_ALU64_REG(BPF_ADD, BPF_REG_2, BPF_REG_1),
+			BPF_ALU64_IMM(BPF_SUB, BPF_REG_1, 1),
+			BPF_JMP32_IMM(BPF_JNE, BPF_REG_1, 0, -3),
+			BPF_MOV64_REG(BPF_REG_0, BPF_REG_2),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+		.prog_type = BPF_PROG_TYPE_XDP,
+		.retval = 55,
+	},
 };
 
 static int probe_filter_length(const struct bpf_insn *fp)
