@@ -2867,7 +2867,7 @@ bpf_object__next(struct bpf_object *prev)
 
 const char *bpf_object__name(struct bpf_object *obj)
 {
-	return obj ? obj->path : libbpf_err_ptr(-EINVAL);
+	return obj ? obj->name : libbpf_err_ptr(-EINVAL);
 }
 
 unsigned int bpf_object__kversion(struct bpf_object *obj)
