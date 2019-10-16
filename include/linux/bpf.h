@@ -23,6 +23,7 @@
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include <linux/memcontrol.h>
+#include <linux/uaccess.h>
 
 struct bpf_verifier_env;
 struct perf_event;
@@ -1084,6 +1085,18 @@ bpf_base_func_proto(enum bpf_func_id func_id)
 }
 
 #endif /* CONFIG_BPF_SYSCALL */
+
+static __always_inline int
+bpf_probe_read_kernel_common(void *dst, u32 size, const void *unsafe_ptr)
+{
+	int ret = -EFAULT;
+
+	if (IS_ENABLED(CONFIG_BPF_EVENTS))
+		ret = probe_kernel_read(dst, unsafe_ptr, size);
+	if (unlikely(ret < 0))
+		memset(dst, 0, size);
+	return ret;
+}
 
 static inline bool bpf_net_capable(void)
 {
