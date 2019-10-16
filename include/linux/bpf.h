@@ -297,6 +297,7 @@ enum bpf_arg_type {
 	ARG_PTR_TO_LONG,	/* pointer to long */
 	ARG_PTR_TO_RINGBUF_MEM,	/* pointer to dynamically reserved ringbuf memory */
 	ARG_CONST_ALLOC_SIZE_OR_ZERO,	/* number of allocated bytes requested */
+	ARG_PTR_TO_BTF_ID,	/* pointer to in-kernel struct */
 	__BPF_ARG_TYPE_MAX,
 
 	/* Extended arg_types. */
@@ -358,6 +359,7 @@ struct bpf_func_proto {
 		enum bpf_arg_type arg_type[5];
 	};
 	bool (*allowed)(const struct bpf_prog *prog);
+	u32 *btf_id; /* BTF ids of arguments */
 };
 
 /* bpf_context is intentionally undefined structure. Pointer to bpf_context is
