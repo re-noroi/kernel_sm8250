@@ -535,6 +535,7 @@ struct bpf_prog_aux {
 	struct bpf_ksym ksym;
 	u32 num_exentries;
 	struct exception_table_entry *extable;
+	u32 attach_btf_id; /* in-kernel BTF type id to attach to */
 };
 
 struct bpf_array {
