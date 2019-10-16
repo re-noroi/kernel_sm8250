@@ -33,6 +33,7 @@ struct sock;
 struct seq_file;
 struct btf;
 struct btf_type;
+struct exception_table_entry;
 struct mem_cgroup;
 struct bpf_local_storage;
 struct bpf_local_storage_map;
@@ -532,6 +533,8 @@ struct bpf_prog_aux {
 		struct rcu_head	rcu;
 	};
 	struct bpf_ksym ksym;
+	u32 num_exentries;
+	struct exception_table_entry *extable;
 };
 
 struct bpf_array {
