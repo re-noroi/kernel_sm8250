@@ -40,6 +40,8 @@ BPF_PROG_TYPE(BPF_PROG_TYPE_PERF_EVENT, perf_event,
 	      struct bpf_perf_event_data, struct bpf_perf_event_data_kern)
 BPF_PROG_TYPE(BPF_PROG_TYPE_RAW_TRACEPOINT, raw_tracepoint,
 	      struct bpf_raw_tracepoint_args, u64)
+BPF_PROG_TYPE(BPF_PROG_TYPE_TRACING, tracing,
+	      void *, void *)
 #endif
 #ifdef CONFIG_CGROUP_BPF
 BPF_PROG_TYPE(BPF_PROG_TYPE_CGROUP_DEVICE, cg_dev,
