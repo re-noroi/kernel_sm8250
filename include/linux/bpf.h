@@ -516,6 +516,10 @@ enum bpf_cgroup_storage_type {
 
 #define MAX_BPF_CGROUP_STORAGE_TYPE __BPF_CGROUP_STORAGE_MAX
 
+struct bpf_func_info_aux {
+	bool unreliable;
+};
+
 struct bpf_prog_aux {
 	atomic_t refcnt;
 	u32 used_map_cnt;
@@ -574,10 +578,12 @@ struct bpf_prog_aux {
 	struct exception_table_entry *extable;
 	u32 attach_btf_id; /* in-kernel BTF type id to attach to */
 	bool attach_btf_trace; /* true if attaching to BTF-enabled raw tp */
+	bool func_proto_unreliable;
 	/* BTF_KIND_FUNC_PROTO for valid attach_btf_id */
 	const struct btf_type *attach_func_proto;
 	/* function name for valid attach_btf_id */
 	const char *attach_func_name;
+	struct bpf_func_info_aux *func_info_aux;
 };
 
 struct bpf_array {
@@ -1014,6 +1020,8 @@ const struct bpf_func_proto *bpf_base_func_proto(enum bpf_func_id func_id);
 const struct btf_member *
 btf_get_prog_ctx_type(struct bpf_verifier_log *log, const struct btf *btf,
 		      const struct btf_type *t, enum bpf_prog_type prog_type);
+int btf_check_func_arg_match(struct bpf_verifier_env *env, int subprog);
+
 bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 		    const struct bpf_prog *prog,
 		    struct bpf_insn_access_aux *info);
