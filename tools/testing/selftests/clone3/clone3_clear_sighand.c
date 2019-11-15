@@ -14,55 +14,11 @@
 #include <sys/wait.h>
 
 #include "../kselftest.h"
+#include "clone3_selftests.h"
 
 #ifndef CLONE_CLEAR_SIGHAND
 #define CLONE_CLEAR_SIGHAND 0x100000000ULL
 #endif
-
-#ifndef __NR_clone3
-#define __NR_clone3 -1
-struct clone_args {
-	__aligned_u64 flags;
-	__aligned_u64 pidfd;
-	__aligned_u64 child_tid;
-	__aligned_u64 parent_tid;
-	__aligned_u64 exit_signal;
-	__aligned_u64 stack;
-	__aligned_u64 stack_size;
-	__aligned_u64 tls;
-};
-#endif
-
-static pid_t sys_clone3(struct clone_args *args, size_t size)
-{
-	return syscall(__NR_clone3, args, size);
-}
-
-static void test_clone3_supported(void)
-{
-	pid_t pid;
-	struct clone_args args = {};
-
-	if (__NR_clone3 < 0)
-		ksft_exit_skip("clone3() syscall is not supported\n");
-
-	/* Set to something that will always cause EINVAL. */
-	args.exit_signal = -1;
-	pid = sys_clone3(&args, sizeof(args));
-	if (!pid)
-		_exit(EXIT_SUCCESS);
-
-	if (pid > 0) {
-		wait(NULL);
-		ksft_exit_fail_msg(
-			"Managed to create child process with invalid exit_signal\n");
-	}
-
-	if (errno == ENOSYS)
-		ksft_exit_skip("clone3() syscall is not supported\n");
-
-	ksft_print_msg("clone3() syscall supported\n");
-}
 
 static void nop_handler(int signo)
 {
@@ -163,8 +119,8 @@ static void test_clone3_clear_sighand(void)
 int main(int argc, char **argv)
 {
 	ksft_print_header();
-
 	test_clone3_supported();
+
 	test_clone3_clear_sighand();
 
 	return ksft_exit_pass();
