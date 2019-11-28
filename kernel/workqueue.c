@@ -4269,7 +4269,7 @@ void destroy_workqueue(struct workqueue_struct *wq)
 	for_each_pwq(pwq, wq) {
 		spin_lock_irq(&pwq->pool->lock);
 		if (WARN_ON(pwq_busy(pwq))) {
-			pr_warning("%s: %s has the following busy pwq (refcnt=%d)\n",
+			pr_warn("%s: %s has the following busy pwq (refcnt=%d)\n",
 				   __func__, wq->name, pwq->refcnt);
 			show_pwq(pwq);
 			spin_unlock_irq(&pwq->pool->lock);
