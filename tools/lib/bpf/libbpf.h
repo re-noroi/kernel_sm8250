@@ -96,6 +96,10 @@ struct bpf_program *
 bpf_object__find_program_by_title(const struct bpf_object *obj,
 				  const char *title);
 
+struct bpf_program *
+bpf_object__find_program_by_name(const struct bpf_object *obj,
+				 const char *name);
+
 struct bpf_object *bpf_object__next(struct bpf_object *prev);
 #define bpf_object__for_each_safe(pos, tmp)			\
 	for ((pos) = bpf_object__next(NULL),		\
@@ -132,6 +136,7 @@ int bpf_program__set_priv(struct bpf_program *prog, void *priv,
 void *bpf_program__priv(struct bpf_program *prog);
 void bpf_program__set_ifindex(struct bpf_program *prog, __u32 ifindex);
 
+const char *bpf_program__name(const struct bpf_program *prog);
 const char *bpf_program__title(struct bpf_program *prog, bool needs_copy);
 
 int bpf_program__fd(struct bpf_program *prog);
