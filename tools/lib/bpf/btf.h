@@ -4,6 +4,7 @@
 #ifndef __BPF_BTF_H
 #define __BPF_BTF_H
 
+#include "libbpf_common.h"
 #include <linux/types.h>
 
 #define BTF_ELF_SEC ".BTF"

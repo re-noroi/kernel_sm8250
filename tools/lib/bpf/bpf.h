@@ -23,6 +23,7 @@
 #ifndef __BPF_BPF_H
 #define __BPF_BPF_H
 
+#include "libbpf_common.h"
 #include <linux/bpf.h>
 #include <stdbool.h>
 #include <stddef.h>
