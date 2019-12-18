@@ -140,6 +140,7 @@ int bpf_program__pin(struct bpf_program *prog, const char *path);
 
 struct bpf_link;
 
+void bpf_link__disconnect(struct bpf_link *link);
 int bpf_link__destroy(struct bpf_link *link);
 
 struct bpf_link *
