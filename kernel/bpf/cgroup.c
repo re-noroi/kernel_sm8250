@@ -237,8 +237,7 @@ int __cgroup_bpf_attach(struct cgroup *cgrp, struct bpf_prog *prog,
 	struct list_head *progs = &cgrp->bpf.progs[type];
 	struct bpf_prog *old_prog = NULL;
 	struct bpf_cgroup_storage *storage, *old_storage = NULL;
-	struct bpf_prog_list *pl;
-	bool pl_was_allocated;
+	struct bpf_prog_list *pl, *replace_pl = NULL;
 	int err;
 
 	if ((flags & BPF_F_ALLOW_OVERRIDE) && (flags & BPF_F_ALLOW_MULTI))
@@ -258,48 +257,36 @@ int __cgroup_bpf_attach(struct cgroup *cgrp, struct bpf_prog *prog,
 	if (prog_list_length(progs) >= BPF_CGROUP_MAX_PROGS)
 		return -E2BIG;
 
+	if (flags & BPF_F_ALLOW_MULTI) {
+		list_for_each_entry(pl, progs, node) {
+			if (pl->prog == prog)
+				/* disallow attaching the same prog twice */
+				return -EINVAL;
+		}
+	} else if (!list_empty(progs)) {
+		replace_pl = list_first_entry(progs, typeof(*pl), node);
+	}
+
 	storage = bpf_cgroup_storage_alloc(prog);
 	if (IS_ERR(storage))
 		return -ENOMEM;
 
-	if (flags & BPF_F_ALLOW_MULTI) {
-		list_for_each_entry(pl, progs, node) {
-			if (pl->prog == prog) {
-				/* disallow attaching the same prog twice */
-				bpf_cgroup_storage_free(storage);
-				return -EINVAL;
-			}
-		}
-
+	if (replace_pl) {
+		pl = replace_pl;
+		old_prog = pl->prog;
+		old_storage = pl->storage;
+		bpf_cgroup_storage_unlink(old_storage);
+	} else {
 		pl = kmalloc(sizeof(*pl), GFP_KERNEL);
 		if (!pl) {
 			bpf_cgroup_storage_free(storage);
 			return -ENOMEM;
 		}
-
-		pl_was_allocated = true;
-		pl->prog = prog;
-		pl->storage = storage;
 		list_add_tail(&pl->node, progs);
-	} else {
-		if (list_empty(progs)) {
-			pl = kmalloc(sizeof(*pl), GFP_KERNEL);
-			if (!pl) {
-				bpf_cgroup_storage_free(storage);
-				return -ENOMEM;
-			}
-			pl_was_allocated = true;
-			list_add_tail(&pl->node, progs);
-		} else {
-			pl = list_first_entry(progs, typeof(*pl), node);
-			old_prog = pl->prog;
-			old_storage = pl->storage;
-			bpf_cgroup_storage_unlink(old_storage);
-			pl_was_allocated = false;
-		}
-		pl->prog = prog;
-		pl->storage = storage;
 	}
+
+	pl->prog = prog;
+	pl->storage = storage;
 
 	cgrp->bpf.flags[type] = flags;
 
@@ -323,7 +310,7 @@ cleanup:
 	bpf_cgroup_storage_free(pl->storage);
 	pl->storage = old_storage;
 	bpf_cgroup_storage_link(old_storage, cgrp, type);
-	if (pl_was_allocated) {
+	if (!replace_pl) {
 		list_del(&pl->node);
 		kfree(pl);
 	}
