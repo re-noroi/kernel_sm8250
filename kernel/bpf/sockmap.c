@@ -2081,6 +2081,9 @@ int sockmap_get_from_fd(const union bpf_attr *attr, int type,
 	struct fd f;
 	int err;
 
+	if (attr->attach_flags || attr->replace_bpf_fd)
+		return -EINVAL;
+
 	f = fdget(ufd);
 	map = __bpf_map_get(f);
 	if (IS_ERR(map))
