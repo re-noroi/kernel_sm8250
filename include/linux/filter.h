@@ -647,9 +647,8 @@ struct bpf_redirect_info {
 	u32 tgt_index;
 	u32 flags;
 	struct bpf_map *map;
-	struct bpf_map *map_to_flush;
-	u32 kern_flags;
 	void *tgt_value;
+	u32 kern_flags;
 };
 
 DECLARE_PER_CPU(struct bpf_redirect_info, bpf_redirect_info);
@@ -939,12 +938,7 @@ static inline int xdp_ok_fwd_dev(const struct net_device *fwd,
 	return 0;
 }
 
-/* The pair of xdp_do_redirect and xdp_do_flush_map MUST be called in the
- * same cpu context. Further for best results no more than a single map
- * for the do_redirect/do_flush pair should be used. This limitation is
- * because we only track one map and force a flush when the map changes.
- * This does not appear to be a real limitation for existing software.
- */
+/* Flush all pending redirects on the same CPU before leaving the poll. */
 int xdp_do_generic_redirect(struct net_device *dev, struct sk_buff *skb,
 			    struct xdp_buff *xdp, struct bpf_prog *prog);
 int xdp_do_redirect(struct net_device *dev,
