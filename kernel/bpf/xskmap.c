@@ -6,18 +6,20 @@
 #include <linux/bpf.h>
 #include <linux/capability.h>
 #include <net/xdp_sock.h>
+#include <linux/init.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
 
 struct xsk_map {
 	struct bpf_map map;
 	struct xdp_sock **xsk_map;
-	struct list_head __percpu *flush_list;
 };
+
+static DEFINE_PER_CPU(struct list_head, xskmap_flush_list);
 
 static struct bpf_map *xsk_map_alloc(union bpf_attr *attr)
 {
-	int cpu, err = -EINVAL;
+	int err;
 	struct xsk_map *m;
 	u64 cost;
 
@@ -36,7 +38,6 @@ static struct bpf_map *xsk_map_alloc(union bpf_attr *attr)
 	bpf_map_init_from_attr(&m->map, attr);
 
 	cost = (u64)m->map.max_entries * sizeof(struct xdp_sock *);
-	cost += sizeof(struct list_head) * num_possible_cpus();
 
 	/* Notice returns -EPERM on if map size is larger than memlock limit */
 	err = bpf_map_charge_init(&m->map.memory, cost);
@@ -45,22 +46,13 @@ static struct bpf_map *xsk_map_alloc(union bpf_attr *attr)
 
 	err = -ENOMEM;
 
-	m->flush_list = alloc_percpu(struct list_head);
-	if (!m->flush_list)
-		goto free_charge;
-
-	for_each_possible_cpu(cpu)
-		INIT_LIST_HEAD(per_cpu_ptr(m->flush_list, cpu));
-
 	m->xsk_map = bpf_map_area_alloc(m->map.max_entries *
 					sizeof(struct xdp_sock *),
 					m->map.numa_node);
 	if (!m->xsk_map)
-		goto free_percpu;
+		goto free_charge;
 	return &m->map;
 
-free_percpu:
-	free_percpu(m->flush_list);
 free_charge:
 	bpf_map_charge_finish(&m->map.memory);
 free_m:
@@ -86,7 +78,6 @@ static void xsk_map_free(struct bpf_map *map)
 		sock_put((struct sock *)xs);
 	}
 
-	free_percpu(m->flush_list);
 	bpf_map_area_free(m->xsk_map);
 	kfree(m);
 }
@@ -120,11 +111,9 @@ struct xdp_sock *__xsk_map_lookup_elem(struct bpf_map *map, u32 key)
 	return xs;
 }
 
-int __xsk_map_redirect(struct bpf_map *map, struct xdp_buff *xdp,
-		       struct xdp_sock *xs)
+int __xsk_map_redirect(struct xdp_sock *xs, struct xdp_buff *xdp)
 {
-	struct xsk_map *m = container_of(map, struct xsk_map, map);
-	struct list_head *flush_list = this_cpu_ptr(m->flush_list);
+	struct list_head *flush_list = this_cpu_ptr(&xskmap_flush_list);
 	int err;
 
 	err = xsk_rcv(xs, xdp);
@@ -137,10 +126,9 @@ int __xsk_map_redirect(struct bpf_map *map, struct xdp_buff *xdp,
 	return 0;
 }
 
-void __xsk_map_flush(struct bpf_map *map)
+void __xsk_map_flush(void)
 {
-	struct xsk_map *m = container_of(map, struct xsk_map, map);
-	struct list_head *flush_list = this_cpu_ptr(m->flush_list);
+	struct list_head *flush_list = this_cpu_ptr(&xskmap_flush_list);
 	struct xdp_sock *xs, *tmp;
 
 	list_for_each_entry_safe(xs, tmp, flush_list, flush_node) {
@@ -221,3 +209,15 @@ const struct bpf_map_ops xsk_map_ops = {
 	.map_delete_elem = xsk_map_delete_elem,
 	.map_check_btf = map_check_no_btf,
 };
+
+static int __init xsk_map_init(void)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu)
+		INIT_LIST_HEAD(&per_cpu(xskmap_flush_list, cpu));
+
+	return 0;
+}
+
+subsys_initcall(xsk_map_init);
