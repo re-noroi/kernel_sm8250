@@ -273,17 +273,18 @@ static int test_multiprog(void)
 {
 	__u32 prog_ids[4], prog_cnt = 0, attach_flags, saved_prog_id;
 	int cg1 = 0, cg2 = 0, cg3 = 0, cg4 = 0, cg5 = 0, key = 0;
-	int drop_prog, allow_prog[6] = {}, rc = 0;
+	DECLARE_LIBBPF_OPTS(bpf_prog_attach_opts, attach_opts);
+	int drop_prog = -1, allow_prog[7] = {}, rc = 0;
 	unsigned long long value;
 	int i = 0;
 
-	for (i = 0; i < 6; i++) {
+	for (i = 0; i < ARRAY_SIZE(allow_prog); i++) {
 		allow_prog[i] = prog_load_cnt(1, 1 << i);
-		if (!allow_prog[i])
+		if (allow_prog[i] <= 0)
 			goto err;
 	}
 	drop_prog = prog_load_cnt(0, 1);
-	if (!drop_prog)
+	if (drop_prog <= 0)
 		goto err;
 
 	if (setup_cgroup_environment())
@@ -383,6 +384,54 @@ static int test_multiprog(void)
 	assert(bpf_map_lookup_elem(map_fd, &key, &value) == 0);
 	assert(value == 1 + 2 + 8 + 16);
 
+	attach_opts.flags = BPF_F_ALLOW_OVERRIDE | BPF_F_REPLACE;
+	attach_opts.replace_prog_fd = allow_prog[0];
+	if (!bpf_prog_attach_xattr(allow_prog[6], cg1,
+				   BPF_CGROUP_INET_EGRESS, &attach_opts) ||
+	    errno != EINVAL) {
+		log_err("Expected EINVAL for override");
+		goto err;
+	}
+
+	attach_opts.flags = BPF_F_REPLACE;
+	if (!bpf_prog_attach_xattr(allow_prog[6], cg1,
+				   BPF_CGROUP_INET_EGRESS, &attach_opts) ||
+	    errno != EINVAL) {
+		log_err("Expected EINVAL for missing multi");
+		goto err;
+	}
+
+	attach_opts.flags = BPF_F_ALLOW_MULTI | BPF_F_REPLACE;
+	attach_opts.replace_prog_fd = -1;
+	if (!bpf_prog_attach_xattr(allow_prog[6], cg1,
+				   BPF_CGROUP_INET_EGRESS, &attach_opts) ||
+	    errno != EBADF) {
+		log_err("Expected EBADF for bad fd");
+		goto err;
+	}
+
+	attach_opts.replace_prog_fd = allow_prog[3];
+	if (!bpf_prog_attach_xattr(allow_prog[6], cg1,
+				   BPF_CGROUP_INET_EGRESS, &attach_opts) ||
+	    errno != ENOENT) {
+		log_err("Expected ENOENT for unattached program");
+		goto err;
+	}
+
+	/* Replace the first program in cg1. */
+	attach_opts.replace_prog_fd = allow_prog[0];
+	if (bpf_prog_attach_xattr(allow_prog[6], cg1,
+				  BPF_CGROUP_INET_EGRESS, &attach_opts)) {
+		log_err("Replacing first program");
+		goto err;
+	}
+
+	value = 0;
+	assert(bpf_map_update_elem(map_fd, &key, &value, 0) == 0);
+	assert(system(PING_CMD) == 0);
+	assert(bpf_map_lookup_elem(map_fd, &key, &value) == 0);
+	assert(value == 64 + 2 + 8 + 16);
+
 	/* detach 3rd from bottom program and ping again */
 	errno = 0;
 	if (!bpf_prog_detach2(0, cg3, BPF_CGROUP_INET_EGRESS)) {
@@ -397,7 +446,7 @@ static int test_multiprog(void)
 	assert(bpf_map_update_elem(map_fd, &key, &value, 0) == 0);
 	assert(system(PING_CMD) == 0);
 	assert(bpf_map_lookup_elem(map_fd, &key, &value) == 0);
-	assert(value == 1 + 2 + 16);
+	assert(value == 64 + 2 + 16);
 
 	/* detach 2nd from bottom program and ping again */
 	if (bpf_prog_detach2(-1, cg4, BPF_CGROUP_INET_EGRESS)) {
@@ -408,7 +457,7 @@ static int test_multiprog(void)
 	assert(bpf_map_update_elem(map_fd, &key, &value, 0) == 0);
 	assert(system(PING_CMD) == 0);
 	assert(bpf_map_lookup_elem(map_fd, &key, &value) == 0);
-	assert(value == 1 + 2 + 4);
+	assert(value == 64 + 2 + 4);
 
 	prog_cnt = 4;
 	assert(bpf_prog_query(cg5, BPF_CGROUP_INET_EGRESS, BPF_F_QUERY_EFFECTIVE,
@@ -423,7 +472,9 @@ err:
 	rc = 1;
 
 out:
-	for (i = 0; i < 6; i++)
+	if (drop_prog > 0)
+		close(drop_prog);
+	for (i = 0; i < ARRAY_SIZE(allow_prog); i++)
 		if (allow_prog[i] > 0)
 			close(allow_prog[i]);
 	close(cg1);
