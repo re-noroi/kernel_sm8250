@@ -8,6 +8,7 @@ fixdep
 test_align
 test_dev_cgroup
 test_progs
+test_global_funcs
 test_tcpbpf_user
 test_verifier_log
 feature

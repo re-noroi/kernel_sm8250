@@ -24,7 +24,11 @@ TEST_GEN_PROGS = test_verifier test_tag test_maps test_lru_map test_lpm_map test
 	test_align test_verifier_log test_dev_cgroup test_tcpbpf_user \
 	test_sock test_btf test_sockmap test_lirc_mode2_user get_cgroup_id_user \
 	test_socket_cookie test_cgroup_storage test_select_reuseport test_sysctl test_sockopt test_cgroup_attach \
-	test_sockopt_sk
+	test_sockopt_sk test_global_funcs
+
+GLOBAL_FUNC_OBJS := test_global_func1.o test_global_func2.o test_global_func3.o \
+	test_global_func4.o test_global_func5.o test_global_func6.o test_global_func7.o \
+	test_global_func8.o
 
 TEST_GEN_FILES = test_pkt_access.o test_xdp.o test_l4lb.o test_tcp_estats.o test_obj_id.o \
 	test_pkt_md_access.o test_xdp_redirect.o test_xdp_meta.o sockmap_parse_prog.o     \
@@ -36,7 +40,7 @@ TEST_GEN_FILES = test_pkt_access.o test_xdp.o test_l4lb.o test_tcp_estats.o test
 	test_get_stack_rawtp.o test_sockmap_kern.o test_sockhash_kern.o \
 	test_lwt_seg6local.o sendmsg4_prog.o sendmsg6_prog.o test_lirc_mode2_kern.o \
 	get_cgroup_id_kern.o socket_cookie_prog.o test_select_reuseport_kern.o \
-	test_skb_cgroup_id_kern.o sockopt_sk.o test_sysctl_prog.o
+	test_skb_cgroup_id_kern.o sockopt_sk.o test_sysctl_prog.o $(GLOBAL_FUNC_OBJS)
 
 # Order correspond to 'make run_tests' order
 TEST_PROGS := test_kmod.sh \
@@ -140,6 +144,13 @@ $(OUTPUT)/test_xdp.o: test_xdp.c
 ifeq ($(DWARF2BTF),y)
 	$(BTF_PAHOLE) -J $@
 endif
+
+# Global linkage requires native Clang BTF, including function info.
+$(addprefix $(OUTPUT)/,$(GLOBAL_FUNC_OBJS)): $(OUTPUT)/%.o: %.c bpf_helpers.h
+	$(CLANG) $(CLANG_FLAGS) -g -O2 -target bpf -c $< -o $@
+
+$(OUTPUT)/test_global_func2.o: test_global_func1.c
+$(OUTPUT)/test_global_func4.o: test_global_func3.c
 
 $(OUTPUT)/%.o: %.c
 	$(CLANG) $(CLANG_FLAGS) \
