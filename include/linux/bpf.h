@@ -517,6 +517,7 @@ enum bpf_cgroup_storage_type {
 #define MAX_BPF_CGROUP_STORAGE_TYPE __BPF_CGROUP_STORAGE_MAX
 
 struct bpf_func_info_aux {
+	u16 linkage;
 	bool unreliable;
 };
 
@@ -1019,8 +1020,12 @@ const struct bpf_func_proto *bpf_base_func_proto(enum bpf_func_id func_id);
 
 const struct btf_member *
 btf_get_prog_ctx_type(struct bpf_verifier_log *log, const struct btf *btf,
-		      const struct btf_type *t, enum bpf_prog_type prog_type);
-int btf_check_func_arg_match(struct bpf_verifier_env *env, int subprog);
+		      const struct btf_type *t, enum bpf_prog_type prog_type,
+		      int arg);
+int btf_check_func_arg_match(struct bpf_verifier_env *env, int subprog,
+			     struct bpf_reg_state *regs);
+int btf_prepare_func_args(struct bpf_verifier_env *env, int subprog,
+			  struct bpf_reg_state *reg);
 
 bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 		    const struct bpf_prog *prog,
