@@ -618,10 +618,13 @@ static int do_dump(int argc, char **argv)
 
 	prev_key = NULL;
 
-	err = btf__get_from_id(info.btf_id, &btf);
-	if (err) {
-		p_err("failed to get btf");
-		goto exit_free;
+	if (info.btf_id) {
+		err = btf__get_from_id(info.btf_id, &btf);
+		if (err || !btf) {
+			err = err ?: -ESRCH;
+			p_err("failed to get btf");
+			goto exit_free;
+		}
 	}
 
 	if (json_output)
