@@ -2402,6 +2402,12 @@ union bpf_attr {
  *		A **struct bpf_tcp_sock** pointer on success, or NULL in
  *		case of failure.
  *
+ * u64 bpf_jiffies64(void)
+ *	Description
+ *		Obtain the 64bit jiffies
+ *	Return
+ *		The 64 bit jiffies
+ *
  * u64 bpf_ktime_get_boot_ns(void)
  * 	Description
  * 		Return the time elapsed since system boot, in nanoseconds.
