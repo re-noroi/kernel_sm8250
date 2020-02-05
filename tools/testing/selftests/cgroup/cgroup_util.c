@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "cgroup_util.h"
+#include "../clone3/clone3_selftests.h"
 
 static ssize_t read_text(const char *path, char *buf, size_t max_len)
 {
@@ -272,11 +273,69 @@ int cg_run(const char *cgroup,
 	}
 }
 
+pid_t clone_into_cgroup(int cgroup_fd)
+{
+	struct clone_args args = {
+		.flags = CLONE_INTO_CGROUP,
+		.exit_signal = SIGCHLD,
+		.cgroup = cgroup_fd,
+	};
+
+	return sys_clone3(&args, sizeof(args));
+}
+
+int clone_reap(pid_t pid, int options)
+{
+	siginfo_t info = {};
+	int ret;
+
+	do {
+		ret = waitid(P_PID, pid, &info, options | __WALL | __WNOTHREAD);
+	} while (ret < 0 && errno == EINTR);
+	if (ret < 0)
+		return -1;
+	if ((options & WSTOPPED) && info.si_code == CLD_STOPPED)
+		return info.si_status;
+	if (!(options & WSTOPPED) && info.si_code == CLD_EXITED)
+		return info.si_status;
+	return -1;
+}
+
+int dirfd_open_opath(const char *dir)
+{
+	return open(dir, O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW | O_PATH);
+}
+
+static int clone_into_cgroup_run_nowait(const char *cgroup,
+					int (*fn)(const char *cgroup, void *arg),
+					void *arg)
+{
+	int cgroup_fd, saved_errno;
+	pid_t pid;
+
+	cgroup_fd = dirfd_open_opath(cgroup);
+	if (cgroup_fd < 0)
+		return -1;
+
+	pid = clone_into_cgroup(cgroup_fd);
+	saved_errno = errno;
+	close(cgroup_fd);
+	errno = saved_errno;
+	if (pid == 0)
+		_exit(fn(cgroup, arg));
+
+	return pid;
+}
+
 int cg_run_nowait(const char *cgroup,
 		  int (*fn)(const char *cgroup, void *arg),
 		  void *arg)
 {
 	int pid;
+
+	pid = clone_into_cgroup_run_nowait(cgroup, fn, arg);
+	if (pid > 0 || (errno != ENOSYS && errno != E2BIG))
+		return pid;
 
 	pid = fork();
 	if (pid == 0) {
@@ -366,5 +425,32 @@ int set_oom_adj_score(int pid, int score)
 	}
 
 	close(fd);
+	return 0;
+}
+
+int clone_into_cgroup_run_wait(const char *cgroup)
+{
+	int cgroup_fd, saved_errno;
+	pid_t pid;
+
+	cgroup_fd = dirfd_open_opath(cgroup);
+	if (cgroup_fd < 0)
+		return -1;
+
+	pid = clone_into_cgroup(cgroup_fd);
+	saved_errno = errno;
+	close(cgroup_fd);
+	errno = saved_errno;
+	if (pid < 0)
+		return -1;
+
+	if (pid == 0)
+		_exit(EXIT_SUCCESS);
+
+	/*
+	 * We don't care whether this fails. We only care whether the initial
+	 * clone succeeded.
+	 */
+	(void)clone_reap(pid, WEXITED);
 	return 0;
 }

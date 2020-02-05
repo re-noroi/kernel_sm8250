@@ -27,8 +27,11 @@
 static int test_cgcore_populated(const char *root)
 {
 	int ret = KSFT_FAIL;
+	int err;
 	char *cg_test_a = NULL, *cg_test_b = NULL;
 	char *cg_test_c = NULL, *cg_test_d = NULL;
+	int cgroup_fd = -EBADF;
+	pid_t pid;
 
 	cg_test_a = cg_name(root, "cg_test_a");
 	cg_test_b = cg_name(root, "cg_test_a/cg_test_b");
@@ -80,6 +83,61 @@ static int test_cgcore_populated(const char *root)
 	if (cg_read_strcmp(cg_test_d, "cgroup.events", "populated 0\n"))
 		goto cleanup;
 
+	/* Test that we can directly clone into a new cgroup. */
+	cgroup_fd = dirfd_open_opath(cg_test_d);
+	if (cgroup_fd < 0)
+		goto cleanup;
+
+	pid = clone_into_cgroup(cgroup_fd);
+	if (pid < 0) {
+		if (errno == ENOSYS || errno == E2BIG)
+			ret = KSFT_SKIP;
+		goto cleanup;
+	}
+
+	if (pid == 0) {
+		if (raise(SIGSTOP))
+			_exit(EXIT_FAILURE);
+		_exit(EXIT_SUCCESS);
+	}
+
+	err = cg_read_strcmp(cg_test_d, "cgroup.events", "populated 1\n");
+
+	if (clone_reap(pid, WSTOPPED | WEXITED | WNOWAIT) != SIGSTOP ||
+	    kill(pid, SIGCONT)) {
+		kill(pid, SIGKILL);
+		(void)clone_reap(pid, WEXITED);
+		goto cleanup;
+	}
+	if (clone_reap(pid, WEXITED))
+		goto cleanup;
+
+	if (err)
+		goto cleanup;
+
+	if (cg_read_strcmp(cg_test_d, "cgroup.events", "populated 0\n"))
+		goto cleanup;
+
+	/* Remove cgroup. */
+	if (cg_test_d) {
+		if (cg_destroy(cg_test_d))
+			goto cleanup;
+		free(cg_test_d);
+		cg_test_d = NULL;
+	}
+
+	pid = clone_into_cgroup(cgroup_fd);
+	if (pid < 0) {
+		if (errno == ENOENT || errno == ENODEV)
+			goto cleanup_pass;
+		goto cleanup;
+	}
+	if (pid == 0)
+		_exit(EXIT_SUCCESS);
+	(void)clone_reap(pid, WEXITED);
+	goto cleanup;
+
+cleanup_pass:
 	ret = KSFT_PASS;
 
 cleanup:
@@ -95,6 +153,8 @@ cleanup:
 	free(cg_test_c);
 	free(cg_test_b);
 	free(cg_test_a);
+	if (cgroup_fd >= 0)
+		close(cgroup_fd);
 	return ret;
 }
 
@@ -135,6 +195,14 @@ static int test_cgcore_invalid_domain(const char *root)
 	if (!cg_enter_current(child))
 		goto cleanup;
 
+	if (errno != EOPNOTSUPP)
+		goto cleanup;
+
+	if (!clone_into_cgroup_run_wait(child))
+		goto cleanup;
+
+	if (errno == ENOSYS || errno == E2BIG)
+		ret = KSFT_SKIP;
 	if (errno != EOPNOTSUPP)
 		goto cleanup;
 
@@ -345,6 +413,13 @@ static int test_cgcore_internal_process_constraint(const char *root)
 		goto cleanup;
 
 	if (!cg_enter_current(parent))
+		goto cleanup;
+
+	if (!clone_into_cgroup_run_wait(parent))
+		goto cleanup;
+	if (errno == ENOSYS || errno == E2BIG)
+		ret = KSFT_SKIP;
+	if (errno != EBUSY)
 		goto cleanup;
 
 	ret = KSFT_PASS;

@@ -41,3 +41,7 @@ extern int alloc_pagecache(int fd, size_t size);
 extern int alloc_anon(const char *cgroup, void *arg);
 extern int is_swap_enabled(void);
 extern int set_oom_adj_score(int pid, int score);
+pid_t clone_into_cgroup(int cgroup_fd);
+int clone_reap(pid_t pid, int options);
+int clone_into_cgroup_run_wait(const char *cgroup);
+int dirfd_open_opath(const char *dir);
