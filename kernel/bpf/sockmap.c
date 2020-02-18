@@ -201,7 +201,8 @@ static void update_sk_prot(struct sock *sk, struct smap_psock *psock)
 	int family = sk->sk_family == AF_INET6 ? SOCKMAP_IPV6 : SOCKMAP_IPV4;
 	int conf = psock->bpf_tx_msg ? SOCKMAP_TX : SOCKMAP_BASE;
 
-	sk->sk_prot = &bpf_tcp_prots[family][conf];
+	/* Pairs with lockless read in sk_clone_lock() */
+	WRITE_ONCE(sk->sk_prot, &bpf_tcp_prots[family][conf]);
 }
 
 static int bpf_tcp_init(struct sock *sk)
@@ -258,7 +259,7 @@ static void bpf_tcp_release(struct sock *sk)
 	}
 
 	if (psock->sk_proto) {
-		sk->sk_prot = psock->sk_proto;
+		WRITE_ONCE(sk->sk_prot, psock->sk_proto);
 		psock->sk_proto = NULL;
 	}
 out:
