@@ -777,7 +777,7 @@ struct bpf_cg_run_ctx {
 		struct bpf_cg_run_ctx run_ctx;				\
 		u32 _ret = 1;						\
 		u32 func_ret;						\
-		preempt_disable();					\
+		migrate_disable();					\
 		rcu_read_lock();					\
 		_array = rcu_dereference(array);			\
 		_item = &_array->items[0];				\
@@ -791,7 +791,7 @@ struct bpf_cg_run_ctx {
 		}							\
 		bpf_reset_run_ctx(old_run_ctx);				\
 		rcu_read_unlock();					\
-		preempt_enable();					\
+		migrate_enable();					\
 		_ret;							\
 	 })
 
@@ -803,7 +803,7 @@ struct bpf_cg_run_ctx {
 		struct bpf_run_ctx *old_run_ctx;	\
 		struct bpf_cg_run_ctx run_ctx;		\
 		u32 _ret = 1;				\
-		preempt_disable();			\
+		migrate_disable();			\
 		rcu_read_lock();			\
 		_array = rcu_dereference(array);	\
 		if (unlikely(check_non_null && !_array))\
@@ -818,7 +818,7 @@ struct bpf_cg_run_ctx {
 		bpf_reset_run_ctx(old_run_ctx);		\
 _out:							\
 		rcu_read_unlock();			\
-		preempt_enable();			\
+		migrate_enable();			\
 		_ret;					\
 	 })
 
