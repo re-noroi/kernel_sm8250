@@ -678,6 +678,7 @@ static inline void bpf_jit_set_header_magic(struct bpf_binary_header *hdr)
 
 static __always_inline u32 bpf_prog_run(const struct bpf_prog *prog, const void *ctx)
 {
+	cant_migrate();
 	return bpf_call_func(prog, ctx);
 }
 
