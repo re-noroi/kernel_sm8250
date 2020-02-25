@@ -1278,7 +1278,8 @@ bool blk_mq_dispatch_rq_list(struct request_queue *q, struct list_head *list,
 		bool needs_restart;
 
 		spin_lock(&hctx->lock);
-		list_splice_init(list, &hctx->dispatch);
+		/* Do not overtake a recovery command inserted at the head. */
+		list_splice_tail_init(list, &hctx->dispatch);
 		spin_unlock(&hctx->lock);
 
 		/*

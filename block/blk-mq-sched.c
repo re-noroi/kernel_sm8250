@@ -390,13 +390,16 @@ void blk_mq_sched_request_inserted(struct request *rq)
 EXPORT_SYMBOL_GPL(blk_mq_sched_request_inserted);
 
 static bool blk_mq_sched_bypass_insert(struct blk_mq_hw_ctx *hctx,
-				       bool has_sched,
-				       struct request *rq)
+				       bool has_sched, struct request *rq,
+				       bool at_head)
 {
-	/* dispatch flush rq directly */
-	if (rq->rq_flags & RQF_FLUSH_SEQ) {
+	/* A passthrough command may be needed to unblock filesystem I/O. */
+	if ((rq->rq_flags & RQF_FLUSH_SEQ) || blk_rq_is_passthrough(rq)) {
 		spin_lock(&hctx->lock);
-		list_add(&rq->queuelist, &hctx->dispatch);
+		if (at_head || (rq->rq_flags & RQF_FLUSH_SEQ))
+			list_add(&rq->queuelist, &hctx->dispatch);
+		else
+			list_add_tail(&rq->queuelist, &hctx->dispatch);
 		spin_unlock(&hctx->lock);
 		return true;
 	}
@@ -423,7 +426,7 @@ void blk_mq_sched_insert_request(struct request *rq, bool at_head,
 
 	WARN_ON(e && (rq->tag != -1));
 
-	if (blk_mq_sched_bypass_insert(hctx, !!e, rq))
+	if (blk_mq_sched_bypass_insert(hctx, !!e, rq, at_head))
 		goto run;
 
 	if (e && e->type->ops.mq.insert_requests) {
