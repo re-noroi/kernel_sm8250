@@ -15,6 +15,7 @@
 #include <linux/percpu.h>
 #include <linux/err.h>
 #include <linux/rbtree_latch.h>
+#include <linux/kallsyms.h>
 #include <linux/numa.h>
 #include <linux/mm_types.h>
 #include <linux/wait.h>
@@ -361,6 +362,7 @@ struct bpf_prog_offload {
 struct bpf_ksym {
 	unsigned long start;
 	unsigned long end;
+	char name[KSYM_NAME_LEN];
 };
 
 struct bpf_prog_aux {
