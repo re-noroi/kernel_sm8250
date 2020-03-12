@@ -358,6 +358,11 @@ struct bpf_prog_offload {
 	u32			jited_len;
 };
 
+struct bpf_ksym {
+	unsigned long start;
+	unsigned long end;
+};
+
 struct bpf_prog_aux {
 	atomic_t refcnt;
 	u32 used_map_cnt;
@@ -411,6 +416,7 @@ struct bpf_prog_aux {
 		struct work_struct work;
 		struct rcu_head	rcu;
 	};
+	struct bpf_ksym ksym;
 };
 
 struct bpf_array {
