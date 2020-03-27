@@ -234,6 +234,7 @@ enum bpf_arg_type {
 	ARG_PTR_TO_SPIN_LOCK,	/* pointer to bpf_spin_lock */
 	ARG_PTR_TO_INT,		/* pointer to int */
 	ARG_PTR_TO_LONG,	/* pointer to long */
+	ARG_PTR_TO_CTX_OR_NULL,	/* pointer to context or NULL */
 };
 
 /* type of values returned from helper functions */
