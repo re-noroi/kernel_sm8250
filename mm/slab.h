@@ -313,7 +313,7 @@ static __always_inline void memcg_uncharge_slab(struct page *page, int order,
 	memcg = s->memcg_params.memcg;
 	lruvec = mem_cgroup_lruvec(page_pgdat(page), memcg);
 	mod_lruvec_state(lruvec, cache_vmstat_idx(s), -(1 << order));
-	memcg_kmem_uncharge_memcg(page, order, memcg);
+	memcg_kmem_uncharge_memcg(memcg, order);
 
 	percpu_ref_put_many(&s->memcg_params.refcnt, 1 << order);
 }
