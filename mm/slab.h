@@ -286,7 +286,7 @@ static __always_inline int memcg_charge_slab(struct page *page,
 	int ret;
 
 	memcg = s->memcg_params.memcg;
-	ret = memcg_kmem_charge_memcg(page, gfp, order, memcg);
+	ret = memcg_kmem_charge_memcg(memcg, gfp, order);
 	if (ret)
 		return ret;
 
