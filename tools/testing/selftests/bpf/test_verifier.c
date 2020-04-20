@@ -15703,6 +15703,31 @@ static struct bpf_test tests[] = {
 		.result = ACCEPT,
 		.retval = 1,
 	},
+	{
+		"perfevent for cgroup dev",
+		.insns =  { __PERF_EVENT_INSNS__ },
+		.prog_type = BPF_PROG_TYPE_CGROUP_DEVICE,
+		.fixup_map_event_output = { 4 },
+		.result = ACCEPT,
+		.retval = 1,
+	},
+	{
+		"perfevent for cgroup sysctl",
+		.insns =  { __PERF_EVENT_INSNS__ },
+		.prog_type = BPF_PROG_TYPE_CGROUP_SYSCTL,
+		.fixup_map_event_output = { 4 },
+		.result = ACCEPT,
+		.retval = 1,
+	},
+	{
+		"perfevent for cgroup sockopt",
+		.insns =  { __PERF_EVENT_INSNS__ },
+		.prog_type = BPF_PROG_TYPE_CGROUP_SOCKOPT,
+		.expected_attach_type = BPF_CGROUP_SETSOCKOPT,
+		.fixup_map_event_output = { 4 },
+		.result = ACCEPT,
+		.retval = 1,
+	},
 
 #define BPF_SOCK_ADDR_STORE(field, off, res, err) \
 { \
