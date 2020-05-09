@@ -1984,7 +1984,8 @@ bpf_prog_load_check_attach(enum bpf_prog_type prog_type,
 {
 	if (prog_type == BPF_PROG_TYPE_TRACING) {
 		if (!btf_id || btf_id > BTF_MAX_TYPE ||
-		    expected_attach_type != BPF_TRACE_RAW_TP)
+		    (expected_attach_type != BPF_TRACE_RAW_TP &&
+		     expected_attach_type != BPF_TRACE_ITER))
 			return -EINVAL;
 	} else if (btf_id) {
 		return -EINVAL;
