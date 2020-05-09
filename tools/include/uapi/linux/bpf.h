@@ -2816,6 +2816,45 @@ union bpf_attr {
  * 	Return
  * 		A 8-byte long opaque number.
  *
+ * long bpf_seq_printf(struct seq_file *m, const char *fmt, u32 fmt_size, const void *data, u32 data_len)
+ *	Description
+ *		**bpf_seq_printf**\ () uses seq_file **seq_printf**\ () to print
+ *		out the format string.
+ *		The *m* represents the seq_file. The *fmt* and *fmt_size* are for
+ *		the format string itself. The *data* and *data_len* are format string
+ *		arguments. The *data* are a **u64** array and corresponding format string
+ *		values are stored in the array. For strings and pointers where pointees
+ *		are accessed, only the pointer values are stored in the *data* array.
+ *		The *data_len* is the size of *data* in bytes - must be a multiple of 8.
+ *
+ *		Formats **%s**, **%p{i,I}{4,6}** requires to read kernel memory.
+ *		Reading kernel memory may fail due to either invalid address or
+ *		valid address but requiring a major memory fault. If reading kernel memory
+ *		fails, the string for **%s** will be an empty string, and the ip
+ *		address for **%p{i,I}{4,6}** will be 0. Not returning error to
+ *		bpf program is consistent with what **bpf_trace_printk**\ () does for now.
+ *	Return
+ *		0 on success, or a negative error in case of failure:
+ *
+ *		**-EBUSY** if per-CPU memory copy buffer is busy, can try again
+ *		by returning 1 from bpf program.
+ *
+ *		**-EINVAL** if arguments are invalid, or if *fmt* is invalid/unsupported.
+ *
+ *		**-ENOSPC** if the formatted arguments exceed the temporary buffer.
+ *
+ *		**-EOVERFLOW** if an overflow happened: The same object will be tried again.
+ *
+ * long bpf_seq_write(struct seq_file *m, const void *data, u32 len)
+ *	Description
+ *		**bpf_seq_write**\ () uses seq_file **seq_write**\ () to write the data.
+ *		The *m* represents the seq_file. The *data* and *len* represent the
+ *		data to write in bytes.
+ *	Return
+ *		0 on success, or a negative error in case of failure:
+ *
+ *		**-EOVERFLOW** if an overflow happened: The same object will be tried again.
+ *
  * u64 bpf_sk_cgroup_id(struct bpf_sock *sk)
  *	Description
  *		Return the cgroup v2 id of the socket *sk*.
