@@ -9,6 +9,8 @@
 #include <linux/bpf-cgroup.h>
 #include <linux/bpf_perf_event.h>
 #include <linux/filter.h>
+#include <linux/seq_file.h>
+#include <linux/btf_ids.h>
 #include <linux/uaccess.h>
 #include <linux/ctype.h>
 #include <linux/kprobes.h>
@@ -474,6 +476,23 @@ const struct bpf_func_proto *bpf_get_trace_printk_proto(void)
 
 	return &bpf_trace_printk_proto;
 }
+
+BTF_ID_LIST_SINGLE(btf_seq_file_ids, struct, seq_file)
+
+BPF_CALL_3(bpf_seq_write, struct seq_file *, m, const void *, data, u32, len)
+{
+	return seq_write(m, data, len) ? -EOVERFLOW : 0;
+}
+
+static const struct bpf_func_proto bpf_seq_write_proto = {
+	.func		= bpf_seq_write,
+	.gpl_only	= true,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_BTF_ID,
+	.arg1_btf_id	= &btf_seq_file_ids[0],
+	.arg2_type	= ARG_PTR_TO_MEM | MEM_RDONLY,
+	.arg3_type	= ARG_CONST_SIZE_OR_ZERO,
+};
 
 static __always_inline int
 get_map_perf_counter(struct bpf_map *map, u64 flags,
@@ -1172,6 +1191,19 @@ static bool raw_tp_prog_is_valid_access(int off, int size,
 	return true;
 }
 
+static const struct bpf_func_proto *
+tracing_prog_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
+{
+	switch (func_id) {
+	case BPF_FUNC_seq_write:
+		return prog->expected_attach_type == BPF_TRACE_ITER ?
+		       &bpf_seq_write_proto :
+		       NULL;
+	default:
+		return raw_tp_prog_func_proto(func_id, prog);
+	}
+}
+
 static bool tracing_prog_is_valid_access(int off, int size,
 					 enum bpf_access_type type,
 					 const struct bpf_prog *prog,
@@ -1195,7 +1227,7 @@ const struct bpf_prog_ops raw_tracepoint_prog_ops = {
 };
 
 const struct bpf_verifier_ops tracing_verifier_ops = {
-	.get_func_proto  = raw_tp_prog_func_proto,
+	.get_func_proto  = tracing_prog_func_proto,
 	.is_valid_access = tracing_prog_is_valid_access,
 };
 
