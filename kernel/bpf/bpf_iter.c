@@ -2,6 +2,7 @@
 /* Copyright (c) 2020 Facebook */
 
 #include <linux/fs.h>
+#include <linux/refcount.h>
 #include <linux/filter.h>
 #include <linux/bpf.h>
 
@@ -9,6 +10,12 @@ struct bpf_iter_target_info {
 	struct list_head list;
 	const struct bpf_iter_reg *reg_info;
 	u32 btf_id;	/* cached value */
+	refcount_t refs;	/* registration and live links */
+};
+
+struct bpf_iter_link {
+	struct bpf_link link;
+	struct bpf_iter_target_info *tinfo;
 };
 
 static struct list_head targets = LIST_HEAD_INIT(targets);
@@ -30,6 +37,7 @@ int bpf_iter_reg_target(const struct bpf_iter_reg *reg_info)
 	if (!tinfo)
 		return -ENOMEM;
 
+	refcount_set(&tinfo->refs, 1);
 	tinfo->reg_info = reg_info;
 	INIT_LIST_HEAD(&tinfo->list);
 
@@ -38,6 +46,12 @@ int bpf_iter_reg_target(const struct bpf_iter_reg *reg_info)
 	mutex_unlock(&targets_mutex);
 
 	return 0;
+}
+
+static void bpf_iter_target_put(struct bpf_iter_target_info *tinfo)
+{
+	if (refcount_dec_and_test(&tinfo->refs))
+		kfree(tinfo);
 }
 
 void bpf_iter_unreg_target(const struct bpf_iter_reg *reg_info)
@@ -49,7 +63,7 @@ void bpf_iter_unreg_target(const struct bpf_iter_reg *reg_info)
 	list_for_each_entry(tinfo, &targets, list) {
 		if (reg_info == tinfo->reg_info) {
 			list_del(&tinfo->list);
-			kfree(tinfo);
+			bpf_iter_target_put(tinfo);
 			found = true;
 			break;
 		}
@@ -99,6 +113,71 @@ bool bpf_iter_prog_supported(struct bpf_prog *prog)
 	mutex_unlock(&targets_mutex);
 
 	return tinfo;
+}
+
+static void bpf_iter_link_release(struct bpf_link *link)
+{
+	struct bpf_iter_link *iter_link =
+		container_of(link, struct bpf_iter_link, link);
+
+	bpf_iter_target_put(iter_link->tinfo);
+}
+
+static void bpf_iter_link_dealloc(struct bpf_link *link)
+{
+	struct bpf_iter_link *iter_link =
+		container_of(link, struct bpf_iter_link, link);
+
+	kfree(iter_link);
+}
+
+static const struct bpf_link_ops bpf_iter_link_lops = {
+	.release = bpf_iter_link_release,
+	.dealloc = bpf_iter_link_dealloc,
+};
+
+int bpf_iter_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+{
+	struct bpf_iter_target_info *tinfo = NULL, *iter;
+	struct bpf_link_primer link_primer;
+	struct bpf_iter_link *link;
+	u32 prog_btf_id;
+	int err;
+
+	if (attr->link_create.target_fd || attr->link_create.flags ||
+	    attr->link_create.perf_event.bpf_cookie)
+		return -EINVAL;
+
+	prog_btf_id = prog->aux->attach_btf_id;
+	mutex_lock(&targets_mutex);
+	list_for_each_entry(iter, &targets, list) {
+		if (iter->btf_id == prog_btf_id) {
+			refcount_inc(&iter->refs);
+			tinfo = iter;
+			break;
+		}
+	}
+	mutex_unlock(&targets_mutex);
+	if (!tinfo)
+		return -ENOENT;
+
+	link = kzalloc(sizeof(*link), GFP_USER | __GFP_NOWARN);
+	if (!link) {
+		bpf_iter_target_put(tinfo);
+		return -ENOMEM;
+	}
+
+	bpf_link_init(&link->link, BPF_LINK_TYPE_ITER, &bpf_iter_link_lops, prog);
+	link->tinfo = tinfo;
+
+	err = bpf_link_prime(&link->link, &link_primer);
+	if (err) {
+		bpf_iter_target_put(tinfo);
+		kfree(link);
+		return err;
+	}
+
+	return bpf_link_settle(&link_primer);
 }
 
 BPF_CALL_4(bpf_for_each_map_elem, struct bpf_map *, map, void *, callback_fn,

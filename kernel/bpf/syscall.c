@@ -3960,7 +3960,10 @@ static int link_create(union bpf_attr *attr)
 			ret = -EINVAL;
 			break;
 		}
-		ret = bpf_raw_tp_link_attach(prog, NULL);
+		if (prog->expected_attach_type == BPF_TRACE_ITER)
+			ret = bpf_iter_link_attach(attr, prog);
+		else
+			ret = bpf_raw_tp_link_attach(prog, NULL);
 		break;
 #ifdef CONFIG_PERF_EVENTS
 	case BPF_PROG_TYPE_PERF_EVENT:
