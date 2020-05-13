@@ -45,7 +45,11 @@ Optional properties:
 - unbuffered: if present, use unbuffered mappings to map the reserved region
   (defaults to buffered mappings)
 
-- no-dump-oops: if present, only dump panics (defaults to panics and oops)
+- max-reason: highest kmsg_dump_reason to store (default: KMSG_DUMP_OOPS).
+  In this kernel, 1 selects panics, 2 includes long presses, 3 includes
+  oopses, and 0 defers to printk.always_kmsg_dump.
+
+- no-dump-oops: deprecated, dump only panics unless max-reason is present
 
 - flags: if present, pass ramoops behavioral flags (defaults to 0,
   see include/linux/pstore_ram.h RAMOOPS_FLAG_* for flag values).
