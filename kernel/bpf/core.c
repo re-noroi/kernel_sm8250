@@ -88,9 +88,11 @@ void *bpf_internal_load_pointer_neg_helper(const struct sk_buff *skb, int k, uns
 	return NULL;
 }
 
-struct bpf_prog *bpf_prog_alloc(unsigned int size, gfp_t gfp_extra_flags)
+struct bpf_prog *__bpf_prog_alloc(unsigned int size, gfp_t gfp_extra_flags,
+				  bool iter)
 {
 	gfp_t gfp_flags = bpf_memcg_flags(GFP_KERNEL | __GFP_ZERO | gfp_extra_flags);
+	size_t aux_size = sizeof(struct bpf_prog_aux);
 	struct bpf_prog_aux *aux;
 	struct bpf_prog *fp;
 
@@ -99,7 +101,11 @@ struct bpf_prog *bpf_prog_alloc(unsigned int size, gfp_t gfp_extra_flags)
 	if (fp == NULL)
 		return NULL;
 
-	aux = kzalloc(sizeof(*aux), bpf_memcg_flags(GFP_KERNEL | gfp_extra_flags));
+#ifdef CONFIG_BPF_SYSCALL
+	if (iter)
+		aux_size = sizeof(struct bpf_iter_prog_aux);
+#endif
+	aux = kzalloc(aux_size, bpf_memcg_flags(GFP_KERNEL | gfp_extra_flags));
 	if (aux == NULL) {
 		vfree(fp);
 		return NULL;
@@ -116,6 +122,11 @@ struct bpf_prog *bpf_prog_alloc(unsigned int size, gfp_t gfp_extra_flags)
 	INIT_LIST_HEAD_RCU(&fp->aux->ksym_lnode);
 
 	return fp;
+}
+
+struct bpf_prog *bpf_prog_alloc(unsigned int size, gfp_t gfp_extra_flags)
+{
+	return __bpf_prog_alloc(size, gfp_extra_flags, false);
 }
 EXPORT_SYMBOL_GPL(bpf_prog_alloc);
 

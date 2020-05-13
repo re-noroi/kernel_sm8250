@@ -2088,8 +2088,9 @@ static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr,
 				       attr->attach_btf_id))
 		return -EINVAL;
 
-	/* plain bpf_prog allocation */
-	prog = bpf_prog_alloc(bpf_prog_size(attr->insn_cnt), GFP_USER);
+	prog = __bpf_prog_alloc(bpf_prog_size(attr->insn_cnt), GFP_USER,
+				type == BPF_PROG_TYPE_TRACING &&
+				attr->expected_attach_type == BPF_TRACE_ITER);
 	if (!prog)
 		return -ENOMEM;
 

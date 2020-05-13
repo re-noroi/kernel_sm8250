@@ -4329,6 +4329,29 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 		return true;
 
 	/* this is a pointer to another type */
+	if (prog->type == BPF_PROG_TYPE_TRACING &&
+	    prog->expected_attach_type == BPF_TRACE_ITER) {
+		const struct bpf_iter_prog_aux *aux;
+		u32 i;
+
+		aux = container_of(prog->aux, struct bpf_iter_prog_aux, aux);
+		for (i = 0; i < aux->ctx_arg_info_size; i++) {
+			const struct bpf_ctx_arg_aux *arg = &aux->ctx_arg_info[i];
+
+			if (arg->offset != off)
+				continue;
+			if (!arg->btf_id || !btf_type_by_id(btf_vmlinux, arg->btf_id)) {
+				bpf_log(log,
+					"invalid btf_id for context argument offset %u\n", off);
+				return false;
+			}
+			info->reg_type = arg->reg_type;
+			info->btf = btf_vmlinux;
+			info->btf_id = arg->btf_id;
+			return true;
+		}
+	}
+
 	info->reg_type = PTR_TO_BTF_ID;
 	info->btf = btf_vmlinux;
 	info->btf_id = t->type;
