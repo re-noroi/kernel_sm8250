@@ -2694,6 +2694,7 @@ static inline bool sk_listener(const struct sock *sk)
 }
 
 void sock_enable_timestamp(struct sock *sk, int flag);
+void sock_set_reuseport(struct sock *sk);
 void sock_set_rcvbuf(struct sock *sk, int val);
 void sock_set_keepalive(struct sock *sk);
 void sock_set_sndtimeo(struct sock *sk, s64 secs);
