@@ -1688,6 +1688,7 @@ void sock_edemux(struct sk_buff *skb);
 #define sock_edemux sock_efree
 #endif
 
+int sock_bindtoindex(struct sock *sk, int ifindex);
 int sock_setsockopt(struct socket *sock, int level, int op,
 		    char __user *optval, unsigned int optlen);
 
