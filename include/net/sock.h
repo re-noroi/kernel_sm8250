@@ -2699,6 +2699,7 @@ void sock_set_rcvbuf(struct sock *sk, int val);
 void sock_set_keepalive(struct sock *sk);
 void sock_set_sndtimeo(struct sock *sk, s64 secs);
 void sock_no_linger(struct sock *sk);
+void sock_set_priority(struct sock *sk, u32 priority);
 void sock_set_reuseaddr(struct sock *sk);
 int sock_get_timestamp(struct sock *, struct timeval __user *);
 int sock_get_timestampns(struct sock *, struct timespec __user *);
