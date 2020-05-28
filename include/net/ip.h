@@ -721,4 +721,5 @@ static inline bool inetdev_valid_mtu(unsigned int mtu)
 }
 
 void ip_sock_set_freebind(struct sock *sk);
+void ip_sock_set_pktinfo(struct sock *sk);
 #endif	/* _IP_H */
