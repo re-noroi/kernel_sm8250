@@ -35,6 +35,7 @@ struct btf_type;
 struct mem_cgroup;
 struct bpf_local_storage;
 struct bpf_local_storage_map;
+struct poll_table_struct;
 
 extern struct idr btf_idr;
 extern spinlock_t btf_idr_lock;
@@ -94,6 +95,8 @@ struct bpf_map_ops {
 	void (*map_local_storage_uncharge)(struct bpf_local_storage_map *smap,
 					   void *owner, u32 size);
 	struct bpf_local_storage __rcu ** (*map_owner_storage_ptr)(void *owner);
+	__poll_t (*map_poll)(struct bpf_map *map, struct file *filp,
+			     struct poll_table_struct *pts);
 };
 
 struct bpf_map_memory {
