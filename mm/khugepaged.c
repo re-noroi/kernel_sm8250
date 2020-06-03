@@ -1541,10 +1541,12 @@ out_unlock:
 
 	__inc_node_page_state(new_page, NR_SHMEM_THPS);
 	if (nr_none) {
-		struct zone *zone = page_zone(new_page);
+		struct lruvec *lruvec;
 
-		__mod_node_page_state(zone->zone_pgdat, NR_FILE_PAGES, nr_none);
-		__mod_node_page_state(zone->zone_pgdat, NR_SHMEM, nr_none);
+		/* The charge pins memcg until the page is committed. */
+		lruvec = mem_cgroup_lruvec(page_pgdat(new_page), memcg);
+		__mod_lruvec_state(lruvec, NR_FILE_PAGES, nr_none);
+		__mod_lruvec_state(lruvec, NR_SHMEM, nr_none);
 	}
 
 tree_locked:
