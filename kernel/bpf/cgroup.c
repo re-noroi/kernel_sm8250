@@ -262,7 +262,7 @@ int __cgroup_bpf_attach(struct cgroup *cgrp, struct bpf_prog *prog,
 
 	if (flags & BPF_F_ALLOW_MULTI) {
 		list_for_each_entry(pl, progs, node) {
-			if (pl->prog == prog)
+			if (pl->prog == prog && prog != replace_prog)
 				/* disallow attaching the same prog twice */
 				return -EINVAL;
 			if (pl->prog == replace_prog)
