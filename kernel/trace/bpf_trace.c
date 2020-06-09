@@ -134,7 +134,7 @@ BPF_CALL_3(bpf_probe_read_user_str, void *, dst, u32, size,
 	 * and keys a hash map with it, then semantically identical strings can
 	 * occupy multiple entries in the map.
 	 */
-	ret = strncpy_from_unsafe_user(dst, unsafe_ptr, size);
+	ret = strncpy_from_user_nofault(dst, unsafe_ptr, size);
 
 	if (unlikely(ret < 0))
 		memset(dst, 0, size);
