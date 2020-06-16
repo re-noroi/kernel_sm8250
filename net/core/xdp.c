@@ -446,6 +446,7 @@ struct xdp_frame *xdp_convert_zc_to_xdp_frame(struct xdp_buff *xdp)
 	xdpf->headroom = metasize;
 	xdpf->metasize = metasize;
 	xdpf->mem.type = MEM_TYPE_PAGE_ORDER0;
+	xdpf->frame_sz = PAGE_SIZE;
 
 	xdp_return_buff(xdp);
 	return xdpf;
