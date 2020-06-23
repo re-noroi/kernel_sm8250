@@ -347,6 +347,7 @@ enum bpf_return_type {
 	RET_PTR_TO_SOCKET,		/* returns a pointer to a socket */
 	RET_PTR_TO_TCP_SOCK,		/* returns a pointer to a tcp_sock */
 	RET_PTR_TO_MEM,			/* returns a pointer to memory */
+	RET_PTR_TO_BTF_ID_OR_NULL,	/* returns a pointer to a btf_id or NULL */
 	__BPF_RET_TYPE_MAX,
 
 	/* Extended ret_types. */
@@ -400,6 +401,7 @@ struct bpf_func_proto {
 		};
 		size_t arg_size[5];
 	};
+	u32 *ret_btf_id;
 };
 
 /* bpf_context is intentionally undefined structure. Pointer to bpf_context is
