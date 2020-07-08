@@ -60,6 +60,7 @@ const struct btf_type *btf__type_by_id(const struct btf *btf, __u32 id);
 __s64 btf__resolve_size(const struct btf *btf, __u32 type_id);
 int btf__resolve_type(const struct btf *btf, __u32 type_id);
 int btf__fd(const struct btf *btf);
+void btf__set_fd(struct btf *btf, int fd);
 const void *btf__get_raw_data(const struct btf *btf, __u32 *size);
 void btf__get_strings(const struct btf *btf, const char **strings,
 		      __u32 *str_len);
