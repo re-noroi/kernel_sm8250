@@ -16,6 +16,11 @@ else
   MAKEFLAGS=--no-print-directory
 endif
 
+# always use the host compiler
+AR       = $(HOSTAR)
+CC       = $(HOSTCC)
+LD       = $(HOSTLD)
+
 OUTPUT ?= $(srctree)/tools/bpf/resolve_btfids/
 
 LIBBPF_SRC := $(srctree)/tools/lib/bpf/
