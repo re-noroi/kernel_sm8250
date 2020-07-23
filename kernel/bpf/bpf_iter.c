@@ -22,6 +22,7 @@ struct bpf_iter_link {
 };
 
 struct bpf_iter_priv_data {
+	const struct bpf_iter_seq_info *seq_info;
 	struct bpf_iter_target_info *tinfo;
 	struct bpf_prog *prog;
 	u64 session_id;
@@ -260,8 +261,8 @@ static int iter_release(struct inode *inode, struct file *file)
 	iter_priv = container_of(seq->private, struct bpf_iter_priv_data,
 				 target_private);
 
-	if (iter_priv->tinfo->reg_info->fini_seq_private)
-		iter_priv->tinfo->reg_info->fini_seq_private(seq->private);
+	if (iter_priv->seq_info->fini_seq_private)
+		iter_priv->seq_info->fini_seq_private(seq->private);
 
 	bpf_prog_put(iter_priv->prog);
 	bpf_iter_target_put(iter_priv->tinfo);
@@ -286,7 +287,8 @@ int bpf_iter_reg_target(const struct bpf_iter_reg *reg_info)
 {
 	struct bpf_iter_target_info *tinfo;
 
-	if (!reg_info->seq_ops || reg_info->seq_priv_size >
+	if (!reg_info->seq_info || !reg_info->seq_info->seq_ops ||
+	    reg_info->seq_info->seq_priv_size >
 	    INT_MAX - offsetof(struct bpf_iter_priv_data, target_private))
 		return -EINVAL;
 	if (reg_info->ctx_arg_info_size > BPF_ITER_CTX_ARG_MAX)
@@ -479,7 +481,7 @@ static void init_seq_meta(struct bpf_iter_priv_data *priv_data,
 
 static int prepare_seq_file(struct file *file, struct bpf_iter_link *link)
 {
-	const struct bpf_iter_reg *reg = link->tinfo->reg_info;
+	const struct bpf_iter_seq_info *seq_info = link->tinfo->reg_info->seq_info;
 	struct bpf_iter_priv_data *priv_data;
 	struct bpf_iter_target_info *tinfo;
 	struct bpf_prog *prog;
@@ -495,20 +497,21 @@ static int prepare_seq_file(struct file *file, struct bpf_iter_link *link)
 
 	tinfo = link->tinfo;
 	total_priv_dsize = offsetof(struct bpf_iter_priv_data, target_private) +
-			   reg->seq_priv_size;
-	priv_data = __seq_open_private(file, reg->seq_ops, total_priv_dsize);
+			   seq_info->seq_priv_size;
+	priv_data = __seq_open_private(file, seq_info->seq_ops, total_priv_dsize);
 	if (!priv_data) {
 		err = -ENOMEM;
 		goto release_prog;
 	}
 
-	if (reg->init_seq_private) {
-		err = reg->init_seq_private(priv_data->target_private);
+	if (seq_info->init_seq_private) {
+		err = seq_info->init_seq_private(priv_data->target_private);
 		if (err)
 			goto release_seq_file;
 	}
 
 	refcount_inc(&tinfo->refs);
+	priv_data->seq_info = seq_info;
 	init_seq_meta(priv_data, tinfo, prog);
 	seq = file->private_data;
 	seq->private = priv_data->target_private;
