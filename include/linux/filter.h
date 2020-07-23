@@ -597,7 +597,8 @@ struct bpf_prog {
 				kprobe_override:1, /* Do we override a kprobe? */
 				has_callchain_buf:1, /* callchain buffer allocated? */
 				enforce_expected_attach_type:1, /* Check type at attach */
-				blinding_requested:1; /* needs constant blinding */
+				blinding_requested:1, /* needs constant blinding */
+				call_get_stack:1; /* Uses get_stack or get_stackid */
 	enum bpf_prog_type	type;		/* Type of BPF program */
 	enum bpf_attach_type	expected_attach_type; /* For some prog types */
 	u32			len;		/* Number of filter blocks */
