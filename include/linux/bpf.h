@@ -38,6 +38,7 @@ struct btf;
 struct btf_type;
 struct exception_table_entry;
 struct seq_operations;
+struct bpf_iter_aux_info;
 struct mem_cgroup;
 struct bpf_local_storage;
 struct bpf_local_storage_map;
@@ -46,7 +47,8 @@ struct poll_table_struct;
 extern struct idr btf_idr;
 extern spinlock_t btf_idr_lock;
 
-typedef int (*bpf_iter_init_seq_priv_t)(void *private_data);
+typedef int (*bpf_iter_init_seq_priv_t)(void *private_data,
+					struct bpf_iter_aux_info *aux);
 typedef void (*bpf_iter_fini_seq_priv_t)(void *private_data);
 
 struct bpf_iter_seq_info {
@@ -1080,6 +1082,10 @@ struct bpf_ctx_arg_aux {
 	u32 offset;
 	enum bpf_reg_type reg_type;
 	u32 btf_id;
+};
+
+struct bpf_iter_aux_info {
+	struct bpf_map *map;
 };
 
 #define BPF_ITER_CTX_ARG_MAX 2

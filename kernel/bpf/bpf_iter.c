@@ -18,6 +18,7 @@ struct bpf_iter_target_info {
 
 struct bpf_iter_link {
 	struct bpf_link link;
+	struct bpf_iter_aux_info aux;
 	struct bpf_iter_target_info *tinfo;
 };
 
@@ -505,7 +506,8 @@ static int prepare_seq_file(struct file *file, struct bpf_iter_link *link)
 	}
 
 	if (seq_info->init_seq_private) {
-		err = seq_info->init_seq_private(priv_data->target_private);
+		err = seq_info->init_seq_private(priv_data->target_private,
+					       &link->aux);
 		if (err)
 			goto release_seq_file;
 	}
