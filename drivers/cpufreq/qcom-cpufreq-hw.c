@@ -362,11 +362,9 @@ static unsigned int
 qcom_cpufreq_hw_fast_switch(struct cpufreq_policy *policy,
 			    unsigned int target_freq)
 {
-	int index;
+	unsigned int index;
 
 	index = policy->cached_resolved_idx;
-	if (index < 0)
-		return 0;
 
 	if (qcom_cpufreq_hw_target_index(policy, index))
 		return 0;
