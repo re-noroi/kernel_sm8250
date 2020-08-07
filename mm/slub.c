@@ -3258,6 +3258,11 @@ int kmem_cache_alloc_bulk(struct kmem_cache *s, gfp_t flags, size_t size,
 	return i;
 error:
 	local_irq_enable();
+#ifdef CONFIG_MEMCG_KMEM
+	/* Only the allocated prefix reaches the post-allocation hook. */
+	if (objcg)
+		obj_cgroup_uncharge(objcg, (size - i) * obj_full_size(s));
+#endif
 	slab_post_alloc_hook(s, objcg, flags, i, p);
 	__kmem_cache_free_bulk(s, i, p);
 	return 0;
