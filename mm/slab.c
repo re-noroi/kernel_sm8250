@@ -1271,7 +1271,6 @@ void __init kmem_cache_init(void)
 				  nr_node_ids * sizeof(struct kmem_cache_node *),
 				  SLAB_HWCACHE_ALIGN, 0, 0);
 	list_add(&kmem_cache->list, &slab_caches);
-	memcg_link_cache(kmem_cache);
 	slab_state = PARTIAL;
 
 	/*
@@ -4329,7 +4328,7 @@ static void show_symbol(struct seq_file *m, unsigned long address)
 static int leaks_show(struct seq_file *m, void *p)
 {
 	struct kmem_cache *cachep = list_entry(p, struct kmem_cache,
-					       root_caches_node);
+					       list);
 	struct page *page;
 	struct kmem_cache_node *n;
 	const char *name;
@@ -4337,6 +4336,8 @@ static int leaks_show(struct seq_file *m, void *p)
 	int node;
 	int i;
 
+	if (!is_root_cache(cachep))
+		return 0;
 	if (!(cachep->flags & SLAB_STORE_USER))
 		return 0;
 	if (!(cachep->flags & SLAB_RED_ZONE))
