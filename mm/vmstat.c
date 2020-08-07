@@ -1145,7 +1145,6 @@ const char * const vmstat_text[] = {
 	"nr_zone_write_pending",
 	"nr_mlock",
 	"nr_page_table_pages",
-	"nr_kernel_stack",
 #if IS_ENABLED(CONFIG_SHADOW_CALL_STACK)
 	"nr_shadow_call_stack_bytes",
 #endif
@@ -1201,6 +1200,7 @@ const char * const vmstat_text[] = {
 	"nr_ion_heap",
 	"nr_ion_heap_pool",
 	"nr_gpu_heap",
+	"nr_kernel_stack",
 	/* enum writeback_stat_item counters */
 	"nr_dirty_threshold",
 	"nr_dirty_background_threshold",
