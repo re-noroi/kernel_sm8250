@@ -1503,7 +1503,7 @@ static inline struct page *alloc_slab_page(struct kmem_cache *s,
 
 	if (page) {
 		page->objects = oo_objects(oo);
-		charge_slab_page(page, flags, order, s);
+		charge_slab_page(page, order, s);
 	}
 
 	return page;
