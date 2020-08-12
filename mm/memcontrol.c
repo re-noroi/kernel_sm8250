@@ -833,7 +833,7 @@ void __mod_memcg_state(struct mem_cgroup *memcg, int idx, int val)
 
 	__this_cpu_add(memcg->vmstats_local->stat[idx], val);
 
-	if (vmstat_item_in_bytes(idx))
+	if (memcg_stat_item_in_bytes(idx))
 		threshold <<= PAGE_SHIFT;
 
 	x = val + __this_cpu_read(memcg->vmstats_percpu->stat[idx]);
@@ -6118,6 +6118,8 @@ static int memory_stat_show(struct seq_file *m, void *v)
 	seq_printf(m, "slab %llu\n",
 		   (u64)(memcg_page_state(memcg, NR_SLAB_RECLAIMABLE_B) +
 			 memcg_page_state(memcg, NR_SLAB_UNRECLAIMABLE_B)));
+	seq_printf(m, "percpu %llu\n",
+		   (u64)memcg_page_state(memcg, MEMCG_PERCPU_B));
 	seq_printf(m, "sock %llu\n",
 		   (u64)memcg_page_state(memcg, MEMCG_SOCK) * PAGE_SIZE);
 
