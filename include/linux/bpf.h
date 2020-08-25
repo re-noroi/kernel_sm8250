@@ -353,6 +353,7 @@ struct bpf_func_proto {
 		};
 		enum bpf_arg_type arg_type[5];
 	};
+	bool (*allowed)(const struct bpf_prog *prog);
 };
 
 /* bpf_context is intentionally undefined structure. Pointer to bpf_context is
@@ -1313,5 +1314,8 @@ static inline gfp_t bpf_memcg_flags(gfp_t flags)
 		return flags | __GFP_ACCOUNT;
 	return flags;
 }
+
+struct btf_id_set;
+bool btf_id_set_contains(struct btf_id_set *set, u32 id);
 
 #endif /* _LINUX_BPF_H */
