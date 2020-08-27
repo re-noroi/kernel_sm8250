@@ -7,6 +7,7 @@
 #ifndef _LINUX_BPF_H
 #define _LINUX_BPF_H 1
 
+#include <linux/rcupdate_trace.h>
 #include <uapi/linux/bpf.h>
 
 #include <linux/workqueue.h>
@@ -723,6 +724,7 @@ struct bpf_prog_runtime {
 	atomic64_t misses;
 	struct bpf_kfunc_desc_tab *kfunc_tab;
 	unsigned long *atomic_faults; /* subprogram JIT passes only */
+	bool sleepable;
 };
 
 static inline struct bpf_prog_runtime *bpf_prog_runtime(struct bpf_prog_aux *aux)
@@ -941,6 +943,9 @@ bpf_prog_run_array(const struct bpf_prog_array *array,
 	migrate_enable();
 	return ret;
 }
+
+#define bpf_rcu_lock_held() \
+	(rcu_read_lock_held() || rcu_read_lock_trace_held() || rcu_read_lock_bh_held())
 
 #ifdef CONFIG_BPF_SYSCALL
 DECLARE_PER_CPU(int, bpf_prog_active);
