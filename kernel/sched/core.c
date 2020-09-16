@@ -7,6 +7,9 @@
  */
 #include "sched.h"
 #include <linux/cpu.h>
+#include <linux/completion.h>
+#include <linux/refcount.h>
+#include <linux/wait_bit.h>
 
 #include <linux/nospec.h>
 
@@ -1962,11 +1965,68 @@ static int migration_cpu_stop(void *data)
 	return 0;
 }
 
+static int push_cpu_stop(void *arg)
+{
+	struct rq *lowest_rq = NULL, *rq = this_rq();
+	struct task_struct *p = arg;
+
+	raw_spin_lock_irq(&p->pi_lock);
+	raw_spin_lock(&rq->lock);
+
+	if (task_rq(p) != rq || !task_on_rq_queued(p))
+		goto out_unlock;
+
+	if (is_migration_disabled(p)) {
+		p->migration_flags |= MDF_PUSH;
+		goto out_unlock;
+	}
+
+	p->migration_flags &= ~MDF_PUSH;
+
+	if (p->sched_class->find_lock_rq)
+		lowest_rq = p->sched_class->find_lock_rq(p, rq);
+
+	if (!lowest_rq)
+		goto out_unlock;
+
+	if (task_rq(p) == rq && task_on_rq_queued(p) &&
+	    !is_migration_disabled(p) && is_cpu_allowed(p, lowest_rq->cpu)) {
+		deactivate_task(rq, p, 0);
+		set_task_cpu(p, lowest_rq->cpu);
+		activate_task(lowest_rq, p, 0);
+		resched_curr(lowest_rq);
+	}
+
+	double_unlock_balance(rq, lowest_rq);
+
+out_unlock:
+	rq->push_busy = false;
+	raw_spin_unlock(&rq->lock);
+	raw_spin_unlock_irq(&p->pi_lock);
+
+	put_task_struct(p);
+	return 0;
+}
+
+void queue_push_task(struct rq *rq, struct task_struct *p)
+{
+	unsigned long flags;
+
+	if (stop_one_cpu_nowait(rq->cpu, push_cpu_stop, p, &rq->push_work))
+		return;
+
+	raw_spin_lock_irqsave(&rq->lock, flags);
+	rq->push_busy = false;
+	raw_spin_unlock_irqrestore(&rq->lock, flags);
+	put_task_struct(p);
+}
+
 /*
  * sched_class::set_cpus_allowed must do the below, but is not required to
  * actually call this function.
  */
-void set_cpus_allowed_common(struct task_struct *p, const struct cpumask *new_mask)
+void set_cpus_allowed_common(struct task_struct *p,
+			     const struct cpumask *new_mask, u32 flags)
 {
 	cpumask_copy(&p->cpus_allowed, new_mask);
 	p->nr_cpus_allowed = cpumask_weight(new_mask);
@@ -1993,7 +2053,7 @@ void do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask)
 	if (running)
 		put_prev_task(rq, p);
 
-	p->sched_class->set_cpus_allowed(p, new_mask);
+	p->sched_class->set_cpus_allowed(p, new_mask, 0);
 
 	if (queued)
 		enqueue_task(rq, p, ENQUEUE_RESTORE | ENQUEUE_NOCLOCK);
@@ -3307,6 +3367,8 @@ static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 	p->cpus_ptr = &p->cpus_allowed;
 #ifdef CONFIG_SMP
 	p->migration_disabled = 0;
+	p->migration_flags = 0;
+	p->migration_pending = NULL;
 #endif
 	p->on_rq			= 0;
 	p->iowait_cpu			= -1;
@@ -7123,7 +7185,7 @@ void init_idle(struct task_struct *idle, int cpu)
 	 *
 	 * And since this is boot we can forgo the serialization.
 	 */
-	set_cpus_allowed_common(idle, cpumask_of(cpu));
+	set_cpus_allowed_common(idle, cpumask_of(cpu), 0);
 #endif
 	/*
 	 * We're having a chicken and egg problem, even though we are
@@ -7925,6 +7987,15 @@ void __cant_sleep(const char *file, int line, int preempt_offset)
 	add_taint(TAINT_WARN, LOCKDEP_STILL_OK);
 }
 EXPORT_SYMBOL_GPL(__cant_sleep);
+
+#ifdef CONFIG_SMP
+void __cant_migrate(const char *file, int line)
+{
+	if (!is_migration_disabled(current))
+		__cant_sleep(file, line, 0);
+}
+EXPORT_SYMBOL_GPL(__cant_migrate);
+#endif
 #endif
 
 #ifdef CONFIG_MAGIC_SYSRQ

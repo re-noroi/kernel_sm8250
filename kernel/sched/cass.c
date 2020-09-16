@@ -349,7 +349,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	 * preemptible and RCU-sched is unified with normal RCU. Therefore,
 	 * non-preemptible contexts are implicitly RCU-safe.
 	 */
-	for_each_cpu_and(cpu, &p->cpus_allowed, cpu_active_mask) {
+	for_each_cpu_and(cpu, p->cpus_ptr, cpu_active_mask) {
 		/* Use the free candidate slot for @curr */
 		struct cass_cpu_cand *curr = &cands[cidx];
 		struct cpuidle_state *idle_state;
@@ -392,7 +392,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 				if (sync_idle)
 					is_idle = false;
 			} else if (rq_curr && rt_task(rq_curr) && !rt_handoff) {
-				curr->rt_pinned = rq_curr->nr_cpus_allowed < 2;
+				curr->rt_pinned = rq_curr->nr_cpus_allowed < 2 ||
+						  is_migration_disabled(rq_curr);
 			}
 
 			/*
@@ -488,13 +489,16 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	}
 
 	/* Hotplug may leave no active CPU in the affinity mask. */
-	return best ? best->cpu : cpumask_first(&p->cpus_allowed);
+	return best ? best->cpu : cpumask_first(p->cpus_ptr);
 }
 
 static int cass_select_task_rq(struct task_struct *p, int prev_cpu,
 			       int wake_flags, bool rt)
 {
 	bool sync;
+
+	if (is_migration_disabled(p))
+		return task_cpu(p);
 
 	/* Don't balance on exec since we don't know what @p will look like */
 	if (wake_flags & WF_EXEC)

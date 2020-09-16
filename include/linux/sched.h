@@ -809,6 +809,8 @@ struct task_struct {
 	cpumask_t			cpus_requested;
 #ifdef CONFIG_SMP
 	unsigned short			migration_disabled;
+	unsigned short			migration_flags;
+	struct set_affinity_pending	*migration_pending;
 #endif
 
 #ifdef CONFIG_PREEMPT_RCU

@@ -2374,7 +2374,8 @@ static void task_numa_compare(struct task_numa_env *env,
 	 * be incurred if the tasks were swapped.
 	 */
 	/* Skip this swap candidate if cannot move to the source cpu */
-	if (!cpumask_test_cpu(env->src_cpu, &cur->cpus_allowed))
+	if (is_migration_disabled(cur) ||
+	    !cpumask_test_cpu(env->src_cpu, cur->cpus_ptr))
 		goto unlock;
 
 	/*
@@ -2472,7 +2473,7 @@ static void task_numa_find_cpu(struct task_numa_env *env,
 
 	for_each_cpu(cpu, cpumask_of_node(env->dst_nid)) {
 		/* Skip this CPU if the source task cannot migrate */
-		if (!cpumask_test_cpu(cpu, &env->p->cpus_allowed))
+		if (!cpu_active(cpu) || !cpumask_test_cpu(cpu, env->p->cpus_ptr))
 			continue;
 
 		env->dst_cpu = cpu;
@@ -2500,6 +2501,9 @@ static int task_numa_migrate(struct task_struct *p)
 	struct numa_group *ng;
 	struct rq *best_rq;
 	int nid, ret, dist;
+
+	if (is_migration_disabled(p))
+		return -EAGAIN;
 
 	/*
 	 * Pick the lowest SD_NUMA domain, as that would have the smallest
@@ -4842,7 +4846,7 @@ static inline void util_est_dequeue(struct cfs_rq *cfs_rq,
 static inline bool
 bias_to_this_cpu(struct task_struct *p, int cpu, int start_cpu)
 {
-	bool base_test = cpumask_test_cpu(cpu, &p->cpus_allowed) &&
+	bool base_test = cpumask_test_cpu(cpu, p->cpus_ptr) &&
 						   cpu_active(cpu);
 	bool start_cap_test = (arch_scale_cpu_capacity(cpu) >=
 					arch_scale_cpu_capacity(start_cpu));
@@ -5026,7 +5030,7 @@ static inline void update_misfit_status(struct task_struct *p, struct rq *rq)
 	 * Affinity allows us to go somewhere higher?  Or are we on biggest
 	 * available CPU already? Or do we fit into this CPU ?
 	 */
-	if (!p || (p->nr_cpus_allowed == 1) ||
+	if (!p || p->nr_cpus_allowed == 1 || is_migration_disabled(p) ||
 	    (arch_scale_cpu_capacity(cpu) == p->max_allowed_capacity) ||
 	    task_fits_cpu(p, cpu)) {
 
@@ -7069,7 +7073,7 @@ find_idlest_group_cpu(struct sched_group *group, struct task_struct *p, int this
 		return cpumask_first(sched_group_span(group));
 
 	/* Traverse only the allowed CPUs */
-	for_each_cpu_and(i, sched_group_span(group), &p->cpus_allowed) {
+	for_each_cpu_and(i, sched_group_span(group), p->cpus_ptr) {
 		struct rq *rq = cpu_rq(i);
 
 		if (!sched_core_cookie_match(rq, p))
@@ -7116,7 +7120,7 @@ static inline int find_idlest_cpu(struct sched_domain *sd, struct task_struct *p
 {
 	int new_cpu = cpu;
 
-	if (!cpumask_intersects(sched_domain_span(sd), &p->cpus_allowed))
+	if (!cpumask_intersects(sched_domain_span(sd), p->cpus_ptr))
 		return prev_cpu;
 
 	/*
@@ -7242,7 +7246,7 @@ static int select_idle_core(struct task_struct *p, int core, struct cpumask *cpu
 			idle = false;
 			if (*idle_cpu == -1) {
 				if (choose_sched_idle_rq(cpu_rq(cpu), p) &&
-				    cpumask_test_cpu(cpu, &p->cpus_allowed)) {
+				    cpumask_test_cpu(cpu, p->cpus_ptr)) {
 					*idle_cpu = cpu;
 					break;
 				}
@@ -7250,7 +7254,7 @@ static int select_idle_core(struct task_struct *p, int core, struct cpumask *cpu
 			}
 			break;
 		}
-		if (*idle_cpu == -1 && cpumask_test_cpu(cpu, &p->cpus_allowed))
+		if (*idle_cpu == -1 && cpumask_test_cpu(cpu, p->cpus_ptr))
 			*idle_cpu = cpu;
 	}
 
@@ -7311,7 +7315,7 @@ static int select_idle_cpu(struct task_struct *p, struct sched_domain *sd, bool 
 	struct cpumask *cpus = this_cpu_cpumask_var_ptr(select_idle_mask);
 	int i, cpu, idle_cpu = -1, nr = INT_MAX;
 
-	cpumask_and(cpus, sched_domain_span(sd), &p->cpus_allowed);
+	cpumask_and(cpus, sched_domain_span(sd), p->cpus_ptr);
 
 	for_each_cpu_wrap(cpu, cpus, target + 1) {
 		if (has_idle_core) {
@@ -7348,7 +7352,7 @@ select_idle_capacity(struct task_struct *p, struct sched_domain *sd, int target)
 	struct cpumask *cpus;
 
 	cpus = this_cpu_cpumask_var_ptr(select_idle_mask);
-	cpumask_and(cpus, sched_domain_span(sd), &p->cpus_allowed);
+	cpumask_and(cpus, sched_domain_span(sd), p->cpus_ptr);
 
 	task_util = task_util_est(p);
 	util_min = uclamp_eff_value(p, UCLAMP_MIN);
@@ -7443,7 +7447,7 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 	    recent_used_cpu != target &&
 	    cpus_share_cache(recent_used_cpu, target) &&
 	    choose_idle_cpu(recent_used_cpu, p) &&
-	    cpumask_test_cpu(recent_used_cpu, &p->cpus_allowed) &&
+	    cpumask_test_cpu(recent_used_cpu, p->cpus_ptr) &&
 	    asym_fits_cpu(task_util, util_min, util_max, recent_used_cpu)) {
 		/*
 		 * Replace recent_used_cpu with prev as it is a potential
@@ -7648,7 +7652,6 @@ static void find_best_target(struct sched_domain *sd, cpumask_t *cpus,
 	int most_spare_cap_cpu = -1;
 	int prev_cpu = task_cpu(p);
 	bool next_group_higher_cap = false;
-	int isolated_candidate = -1;
 	struct task_struct *curr_tsk;
 
 	/*
@@ -7673,18 +7676,11 @@ static void find_best_target(struct sched_domain *sd, cpumask_t *cpus,
 	if (!start_sd)
 		goto out;
 
-	/* fast path for prev_cpu */
-	if (((arch_scale_cpu_capacity(prev_cpu) == arch_scale_cpu_capacity(start_cpu)) ||
-		asym_cap_siblings(prev_cpu, start_cpu)) &&
-		cpu_online(prev_cpu) &&
-		idle_cpu(prev_cpu)) {
-
-	}
 
 	/* Scan CPUs in all SDs */
 	sg = start_sd->groups;
 	do {
-		for_each_cpu_and(i, &p->cpus_allowed, sched_group_span(sg)) {
+		for_each_cpu_and(i, p->cpus_ptr, sched_group_span(sg)) {
 			unsigned long capacity_curr = capacity_curr_of(i);
 			unsigned long capacity_orig = arch_scale_cpu_capacity(i);
 			unsigned long wake_util, new_util, new_util_cuml;
@@ -7693,8 +7689,8 @@ static void find_best_target(struct sched_domain *sd, cpumask_t *cpus,
 
 			trace_sched_cpu_util(i);
 
-                        if (!cpu_online(i))
-                                continue;
+			if (!cpu_active(i))
+				continue;
 
 			/*
 			 * This CPU is the target of an active migration that's
@@ -8031,9 +8027,6 @@ static void find_best_target(struct sched_domain *sd, cpumask_t *cpus,
 		/* do not pick an overutilized most_spare_cap_cpu */
 		!cpu_overutilized(most_spare_cap_cpu))
 		target_cpu = most_spare_cap_cpu;
-                        if (!cpu_online(i))
-        if (target_cpu == -1 && isolated_candidate != -1)
-		target_cpu = isolated_candidate;
 
 	if (backup_cpu >= 0)
 		cpumask_set_cpu(backup_cpu, cpus);
@@ -8178,7 +8171,7 @@ static void select_cpu_candidates(struct sched_domain *sd, cpumask_t *cpus,
 		max_spare_cap = 0;
 
 		for_each_cpu_and(cpu, perf_domain_span(pd), sched_domain_span(sd)) {
-			if (!cpumask_test_cpu(cpu, &p->cpus_allowed))
+			if (!cpu_active(cpu) || !cpumask_test_cpu(cpu, p->cpus_ptr))
 				continue;
 
 			util = cpu_util_next(cpu, p, cpu);
@@ -8388,7 +8381,7 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu,
 			unsigned int best_nr = UINT_MAX;
 
 			for_each_cpu(i, cpu_active_mask) {
-				if (!cpumask_test_cpu(i, &p->cpus_allowed))
+				if (!cpumask_test_cpu(i, p->cpus_ptr))
 					continue;
 				if (cpu_rq(i)->nr_running < best_nr) {
 					best_nr = cpu_rq(i)->nr_running;
@@ -8414,7 +8407,7 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu,
 		goto unlock;
 	}
 
-	if (cpumask_test_cpu(prev_cpu, &p->cpus_allowed))
+	if (cpu_active(prev_cpu) && cpumask_test_cpu(prev_cpu, p->cpus_ptr))
 		prev_energy = best_energy = compute_energy(p, prev_cpu, pd);
 	else
 		prev_energy = best_energy = ULONG_MAX;
@@ -8487,6 +8480,9 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
 	/* SD_flags and WF_flags share the first nibble */
 	int sd_flag = wake_flags & 0xF;
 
+	if (is_migration_disabled(p))
+		return task_cpu(p);
+
 	if (wake_flags & WF_TTWU) {
 		record_wakee(p);
 
@@ -8498,7 +8494,7 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
 		}
 
 		want_affine = !wake_wide(p) &&
-			      cpumask_test_cpu(cpu, &p->cpus_allowed);
+			      cpumask_test_cpu(cpu, p->cpus_ptr);
 	}
 
 	rcu_read_lock();
@@ -8587,7 +8583,7 @@ static void set_task_max_allowed_capacity(struct task_struct *p)
 		cpumask_t *cpumask;
 
 		cpumask = cpu_capacity_span(entry);
-		if (!cpumask_intersects(&p->cpus_allowed, cpumask))
+		if (!cpumask_intersects(p->cpus_ptr, cpumask))
 			continue;
 
 		p->max_allowed_capacity = entry->capacity;
@@ -8596,9 +8592,10 @@ static void set_task_max_allowed_capacity(struct task_struct *p)
 	rcu_read_unlock();
 }
 
-static void set_cpus_allowed_fair(struct task_struct *p, const struct cpumask *new_mask)
+static void set_cpus_allowed_fair(struct task_struct *p,
+				  const struct cpumask *new_mask, u32 flags)
 {
-	set_cpus_allowed_common(p, new_mask);
+	set_cpus_allowed_common(p, new_mask, flags);
 	set_task_max_allowed_capacity(p);
 }
 
@@ -9316,13 +9313,17 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
 	lockdep_assert_held(&env->src_rq->lock);
 
 	/*
-	 * 1) delayed dequeued unless we migrate load, or
+	 * 1) migration disabled, or delayed outside passive load balancing, or
 	 * 2) throttled_lb_pair, or
 	 * 3) cannot be migrated to this CPU due to cpus_ptr, or
 	 * 4) running (obviously), or
 	 * 5) are cache-hot on their current CPU.
 	 */
-	if ((p->se.sched_delayed) && (env->migration_type != migrate_load))
+	if (is_migration_disabled(p))
+		return 0;
+
+	if (p->se.sched_delayed &&
+	    (env->migration_type != migrate_load || (env->flags & LBF_ACTIVE_LB)))
 		return 0;
 
 	if (throttled_lb_pair(task_group(p), env->src_cpu, env->dst_cpu))
@@ -9339,10 +9340,10 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
 		return 0;
 
 	/* Disregard percpu kthreads; they are where they need to be. */
-        if (kthread_is_per_cpu(p))
+	if (kthread_is_per_cpu(p))
 		return 0;
 
-	if (!cpumask_test_cpu(env->dst_cpu, &p->cpus_allowed)) {
+	if (!cpumask_test_cpu(env->dst_cpu, p->cpus_ptr)) {
 		int cpu;
 
 		schedstat_inc(p->se.statistics.nr_failed_migrations_affine);
@@ -9364,7 +9365,7 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
 			return 0;
 
 		/* Prevent to re-select dst_cpu via env's CPUs: */
-		cpu = cpumask_first_and_and(env->dst_grpmask, env->cpus, &p->cpus_allowed);
+		cpu = cpumask_first_and_and(env->dst_grpmask, env->cpus, p->cpus_ptr);
 
 		if (cpu < nr_cpu_ids) {
 			env->flags |= LBF_DST_PINNED;
@@ -9990,7 +9991,7 @@ static inline bool check_misfit_status(struct rq *rq)
 
 /*
  * Group imbalance indicates (and tries to solve) the problem where balancing
- * groups is inadequate due to ->cpus_allowed constraints.
+ * groups is inadequate due to ->cpus_ptr constraints.
  *
  * Imagine a situation of two groups of 4 CPUs each and 4 tasks each with a
  * cpumask covering 1 CPU of the first group and 3 CPUs of the second group.
@@ -10418,7 +10419,7 @@ static inline void update_sg_wakeup_stats(struct sched_domain *sd,
 	if (sd->flags & SD_ASYM_CPUCAPACITY)
 		sgs->group_misfit_task_load = 1;
 
-	for_each_cpu_and(i, sched_group_span(group), &p->cpus_allowed) {
+	for_each_cpu_and(i, sched_group_span(group), p->cpus_ptr) {
 		struct rq *rq = cpu_rq(i);
 		unsigned int local;
 
@@ -10535,7 +10536,7 @@ find_idlest_group(struct sched_domain *sd, struct task_struct *p, int this_cpu)
 
 		/* Skip over this group if it has no CPUs allowed */
 		if (!cpumask_intersects(sched_group_span(group),
-					&p->cpus_allowed))
+					p->cpus_ptr))
 			continue;
 
 		/* Skip over this group if no cookie matched */
@@ -11472,7 +11473,9 @@ more_balance:
 			 * if the curr task on busiest CPU can't be
 			 * moved to this_cpu:
 			 */
-			if (!cpumask_test_cpu(this_cpu, &busiest->curr->cpus_allowed)) {
+			if (!cpu_active(cpu_of(busiest)) || !cpu_active(this_cpu) ||
+			    is_migration_disabled(busiest->curr) ||
+			    !cpumask_test_cpu(this_cpu, busiest->curr->cpus_ptr)) {
 				raw_spin_unlock_irqrestore(&busiest->lock,
 							    flags);
 				goto out_one_pinned;
@@ -11494,20 +11497,26 @@ more_balance:
 			 * scheduling out its ->curr task (->on_rq := 0), no
 			 * need to forcefully punt it away with active balance.
 			 */
-			if (!busiest->curr->on_rq)
+			if (!task_is_runnable(busiest->curr))
 				goto no_active_balance;
 
 			busiest->active_balance = 1;
 			busiest->push_cpu = this_cpu;
 			active_balance = 1;
 no_active_balance:
+			/* Keep CPU teardown out of the unlock-to-queue window. */
+			preempt_disable();
 			raw_spin_unlock_irqrestore(&busiest->lock, flags);
 
-			if (active_balance) {
-				stop_one_cpu_nowait(cpu_of(busiest),
-					active_load_balance_cpu_stop, busiest,
-					&busiest->active_balance_work);
+			if (active_balance &&
+			    !stop_one_cpu_nowait(cpu_of(busiest),
+						 active_load_balance_cpu_stop,
+						 busiest, &busiest->active_balance_work)) {
+				raw_spin_lock_irqsave(&busiest->lock, flags);
+				busiest->active_balance = 0;
+				raw_spin_unlock_irqrestore(&busiest->lock, flags);
 			}
+			preempt_enable();
 		}
 	} else {
 		sd->nr_balance_failed = 0;
