@@ -51,6 +51,7 @@
 #include <linux/init_task.h>
 #include <linux/kprobes.h>
 #include <linux/kthread.h>
+#include <linux/rcuwait.h>
 #include <linux/membarrier.h>
 #include <linux/migrate.h>
 #include <linux/mmu_context.h>
@@ -1045,6 +1046,10 @@ struct rq {
 	unsigned long		cpu_capacity;
 
 	struct callback_head	*balance_callback;
+	unsigned int		nr_pinned;
+#ifdef CONFIG_HOTPLUG_CPU
+	struct rcuwait		hotplug_wait;
+#endif
 
 	unsigned char		nohz_idle_balance;
 	unsigned char		idle_balance;
@@ -1335,6 +1340,19 @@ struct rq_flags {
 #endif
 };
 
+static inline bool is_migration_disabled(struct task_struct *p)
+{
+#ifdef CONFIG_SMP
+	return p->migration_disabled;
+#else
+	return false;
+#endif
+}
+
+#ifdef CONFIG_HOTPLUG_CPU
+extern struct callback_head balance_push_callback;
+#endif
+
 static inline void rq_pin_lock(struct rq *rq, struct rq_flags *rf)
 {
 	rf->cookie = lockdep_pin_lock(&rq->lock);
@@ -1344,7 +1362,12 @@ static inline void rq_pin_lock(struct rq *rq, struct rq_flags *rf)
 	rf->clock_update_flags = 0;
 #endif
 #ifdef CONFIG_SMP
+#ifdef CONFIG_HOTPLUG_CPU
+	SCHED_WARN_ON(rq->balance_callback &&
+		      rq->balance_callback != &balance_push_callback);
+#else
 	SCHED_WARN_ON(rq->balance_callback);
+#endif
 #endif
 }
 
@@ -1513,6 +1536,10 @@ queue_balance_callback(struct rq *rq,
 {
 	lockdep_assert_held(&rq->lock);
 
+#ifdef CONFIG_HOTPLUG_CPU
+	if (unlikely(rq->balance_callback == &balance_push_callback))
+		return;
+#endif
 	if (unlikely(head->next))
 		return;
 

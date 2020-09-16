@@ -6,6 +6,7 @@
  *  Copyright (C) 1991-2002  Linus Torvalds
  */
 #include "sched.h"
+#include <linux/cpu.h>
 
 #include <linux/nospec.h>
 
@@ -1819,30 +1820,34 @@ void check_preempt_curr(struct rq *rq, struct task_struct *p, int flags)
 
 #ifdef CONFIG_SMP
 
-static inline bool is_per_cpu_kthread(struct task_struct *p)
-{
-	if (!(p->flags & PF_KTHREAD))
-		return false;
-
-	if (p->nr_cpus_allowed != 1)
-		return false;
-
-	return true;
-}
-
 /*
- * Per-CPU kthreads are allowed to run on !actie && online CPUs, see
+ * Per-CPU kthreads are allowed to run on !active && online CPUs, see
  * __set_cpus_allowed_ptr() and select_fallback_rq().
  */
 static inline bool is_cpu_allowed(struct task_struct *p, int cpu)
 {
-	if (!cpumask_test_cpu(cpu, &p->cpus_allowed))
+	/* When not in the task's cpumask, no point in looking further. */
+	if (!cpumask_test_cpu(cpu, p->cpus_ptr))
 		return false;
 
-	if (is_per_cpu_kthread(p))
+	/* migrate_disabled() must be allowed to finish. */
+	if (is_migration_disabled(p))
 		return cpu_online(cpu);
 
-	return cpu_active(cpu);
+	/* Non kernel threads are not allowed during either online or offline. */
+	if (!(p->flags & PF_KTHREAD))
+		return cpu_active(cpu);
+
+	/* KTHREAD_IS_PER_CPU is always allowed. */
+	if (kthread_is_per_cpu(p))
+		return cpu_online(cpu);
+
+	/* Regular kernel threads don't get to stay during offline. */
+	if (cpu_dying(cpu))
+		return false;
+
+	/* But are allowed during online. */
+	return cpu_online(cpu);
 }
 
 /*
@@ -3300,6 +3305,9 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 {
 	p->cpus_ptr = &p->cpus_allowed;
+#ifdef CONFIG_SMP
+	p->migration_disabled = 0;
+#endif
 	p->on_rq			= 0;
 	p->iowait_cpu			= -1;
 
@@ -3755,20 +3763,46 @@ static void do_balance_callbacks(struct rq *rq, struct callback_head *head)
 	}
 }
 
-static inline struct callback_head *splice_balance_callbacks(struct rq *rq)
+#ifdef CONFIG_HOTPLUG_CPU
+static void balance_push(struct rq *rq);
+
+/* Persistent marker, never detached or linked into a normal callback list. */
+struct callback_head balance_push_callback;
+#endif
+
+static inline struct callback_head *
+__splice_balance_callbacks(struct rq *rq, bool split)
 {
 	struct callback_head *head = rq->balance_callback;
 
 	lockdep_assert_held(&rq->lock);
-	if (head)
-		rq->balance_callback = NULL;
-
+	if (!head)
+		return NULL;
+#ifdef CONFIG_HOTPLUG_CPU
+	/* A split unlock/relock must leave the push marker on the rq. */
+	if (unlikely(head == &balance_push_callback))
+		return split ? NULL : head;
+#endif
+	rq->balance_callback = NULL;
 	return head;
+}
+
+static inline struct callback_head *splice_balance_callbacks(struct rq *rq)
+{
+	return __splice_balance_callbacks(rq, true);
 }
 
 static void __balance_callbacks(struct rq *rq)
 {
-	do_balance_callbacks(rq, splice_balance_callbacks(rq));
+	struct callback_head *head = __splice_balance_callbacks(rq, false);
+
+#ifdef CONFIG_HOTPLUG_CPU
+	if (unlikely(head == &balance_push_callback)) {
+		balance_push(rq);
+		return;
+	}
+#endif
+	do_balance_callbacks(rq, head);
 }
 
 static inline void balance_callbacks(struct rq *rq, struct callback_head *head)
@@ -7062,13 +7096,22 @@ void init_idle(struct task_struct *idle, int cpu)
 	unsigned long flags;
 
 	__sched_fork(0, idle);
+	set_kthread_struct(idle);
 
 	raw_spin_lock_irqsave(&idle->pi_lock, flags);
 	raw_spin_lock(&rq->lock);
 
 	idle->state = TASK_RUNNING;
 	idle->se.exec_start = sched_clock();
-	idle->flags |= PF_IDLE;
+	idle->flags |= PF_IDLE | PF_KTHREAD | PF_NO_SETAFFINITY;
+	kthread_set_per_cpu(idle, cpu);
+
+#ifdef CONFIG_HOTPLUG_CPU
+	/* Also cover bringup that rolls back before sched_cpu_activate(). */
+	rcuwait_init(&rq->hotplug_wait);
+	if (!cpu_active(cpu))
+		rq->balance_callback = &balance_push_callback;
+#endif
 
 	scs_task_reset(idle);
 	kasan_unpoison_task_stack(idle);
@@ -7235,7 +7278,7 @@ void idle_task_exit(void)
 
 /*
  * Since this CPU is going 'away' for a while, fold any nr_active delta
- * we might have. Assumes we're called after migrate_tasks() so that the
+ * we might have. The stopper is now the only runnable task, so the
  * nr_active count is stable. We need to take the teardown thread which
  * is calling this into account, so we hand in adjust = 1 to the load
  * calculation.
@@ -7249,104 +7292,106 @@ static void calc_load_migrate(struct rq *rq)
 		atomic_long_add(delta, &calc_load_tasks);
 }
 
-static struct task_struct *__pick_migrate_task(struct rq *rq)
+static DEFINE_PER_CPU(struct cpu_stop_work, push_work);
+static DEFINE_PER_CPU(bool, push_pending);
+
+static bool balance_push_pinned(struct task_struct *p)
 {
-	const struct sched_class *class;
-	struct task_struct *next;
-
-	for_each_class(class) {
-		next = class->pick_next_task(rq);
-		if (next) {
-			next->sched_class->put_prev_task(rq, next);
-			return next;
-		}
-	}
-
-	/* The idle class should always have a runnable task */
-	BUG();
+	return is_idle_task(p) || is_migration_disabled(p) ||
+	       ((p->flags & PF_KTHREAD) && kthread_is_per_cpu(p));
 }
 
-/*
- * Migrate all tasks from the rq, sleeping tasks will be migrated by
- * try_to_wake_up()->select_task_rq().
- *
- * Called with rq->lock held even though we'er in stop_machine() and
- * there's no concurrency possible, we hold the required locks anyway
- * because of lock validation efforts.
- */
-static void migrate_tasks(struct rq *dead_rq, struct rq_flags *rf)
+static int __balance_push_cpu_stop(void *arg)
 {
-	struct rq *rq = dead_rq;
-	struct task_struct *next, *stop = rq->stop;
-	struct rq_flags orf = *rf;
-	int dest_cpu;
-	cpumask_t avail_cpus;
-	cpumask_copy(&avail_cpus, cpu_online_mask);
-	/*
-	 * Fudge the rq selection such that the below task selection loop
-	 * doesn't get stuck on the currently eligible stop task.
-	 *
-	 * We're currently inside stop_machine() and the rq is either stuck
-	 * in the stop_machine_cpu_stop() loop, or we're executing this code,
-	 * either way we should never end up calling schedule() until we're
-	 * done here.
-	 */
-	rq->stop = NULL;
+	struct task_struct *p = arg;
+	struct rq *rq = this_rq();
+	struct rq_flags rf;
+	int cpu;
 
-	/*
-	 * put_prev_task() and pick_next_task() sched
-	 * class method both need to have an up-to-date
-	 * value of rq->clock[_task]
-	 */
-	update_rq_clock(rq);
+	raw_spin_lock_irq(&p->pi_lock);
+	rq_lock(rq, &rf);
+	__this_cpu_write(push_pending, false);
 
-	for (;;) {
-		/*
-		 * There's this thread running, bail when that's the only
-		 * remaining thread.
-		 */
-		if (rq->nr_running == 1)
-			break;
+	/* Hotplug may have reversed or the task may have moved or pinned. */
+	if (cpu_dying(rq->cpu) &&
+	    rq->balance_callback == &balance_push_callback &&
+	    task_rq(p) == rq && task_on_rq_queued(p) &&
+	    !p->se.sched_delayed && !balance_push_pinned(p)) {
+		update_rq_clock(rq);
+		cpu = select_fallback_rq(rq->cpu, p);
+		if (cpu != rq->cpu)
+			rq = __migrate_task(rq, &rf, p, cpu);
+	}
+	rq_unlock(rq, &rf);
+	raw_spin_unlock_irq(&p->pi_lock);
+	put_task_struct(p);
+	return 0;
+}
 
-		next = __pick_migrate_task(rq);
+static void balance_push(struct rq *rq)
+{
+	struct task_struct *p = rq->curr;
 
-		/*
-		 * Rules for changing task_struct::cpus_allowed are holding
-		 * both pi_lock and rq->lock, such that holding either
-		 * stabilizes the mask.
-		 *
-		 * Drop rq->lock is not quite as disastrous as it usually is
-		 * because !cpu_active at this point, which means load-balance
-		 * will not interfere. Also, stop-machine.
-		 */
-		rq_unlock(rq, rf);
-		raw_spin_lock(&next->pi_lock);
-		rq_relock(rq, rf);
-		/*
-		 * Since we're inside stop-machine, _nothing_ should have
-		 * changed the task, WARN if weird stuff happened, because in
-		 * that case the above rq->lock drop is a fail too.
-		 */
-		if (WARN_ON(task_rq(next) != rq || !task_on_rq_queued(next))) {
-			raw_spin_unlock(&next->pi_lock);
-			continue;
+	lockdep_assert_held(&rq->lock);
+	if (rq != this_rq() || !cpu_dying(rq->cpu))
+		return;
+
+	if (balance_push_pinned(p)) {
+		/* The waiter is bound here and cannot run concurrently. */
+		if (!rq->nr_running && !rq->nr_pinned &&
+		    rcuwait_active(&rq->hotplug_wait)) {
+			raw_spin_unlock(&rq->lock);
+			rcuwait_wake_up(&rq->hotplug_wait);
+			raw_spin_lock(&rq->lock);
 		}
-
-		/* Find suitable destination for @next, with force if needed. */
-		dest_cpu = select_fallback_rq(dead_rq->cpu, next);
-		rq = __migrate_task(rq, rf, next, dest_cpu);
-		if (rq != dead_rq) {
-			rq_unlock(rq, rf);
-			rq = dead_rq;
-			*rf = orf;
-			rq_relock(rq, rf);
-		}
-		raw_spin_unlock(&next->pi_lock);
+		return;
 	}
 
-	rq->stop = stop;
+	/* A second callback must not overwrite work still on the stopper list. */
+	if (__this_cpu_read(push_pending))
+		return;
+	__this_cpu_write(push_pending, true);
+	get_task_struct(p);
 
+	/* Waking the stopper takes rq->lock. IRQs stay disabled throughout. */
+	preempt_disable();
+	raw_spin_unlock(&rq->lock);
+	if (!stop_one_cpu_nowait(rq->cpu, __balance_push_cpu_stop, p,
+				 this_cpu_ptr(&push_work))) {
+		__this_cpu_write(push_pending, false);
+		put_task_struct(p);
+	}
+	raw_spin_lock(&rq->lock);
+	preempt_enable();
 }
+
+static void balance_push_set(int cpu, bool on)
+{
+	struct rq *rq = cpu_rq(cpu);
+	struct rq_flags rf;
+
+	rq_lock_irqsave(rq, &rf);
+	if (on) {
+		WARN_ON_ONCE(rq->balance_callback);
+		rq->balance_callback = &balance_push_callback;
+	} else if (rq->balance_callback == &balance_push_callback) {
+		rq->balance_callback = NULL;
+	}
+	rq_unlock_irqrestore(rq, &rf);
+}
+
+/* Run on the outgoing CPU after the other smpboot threads have parked. */
+int sched_cpu_wait_empty(unsigned int cpu)
+{
+	struct rq *rq = cpu_rq(cpu);
+
+	rcuwait_wait_event(&rq->hotplug_wait,
+			   rq->nr_running == 1 && !rq->nr_pinned,
+			   TASK_UNINTERRUPTIBLE);
+	return 0;
+}
+#else
+static inline void balance_push_set(int cpu, bool on) { }
 
 #endif /* CONFIG_HOTPLUG_CPU */
 
@@ -7436,6 +7481,7 @@ int sched_cpu_activate(unsigned int cpu)
 	struct rq *rq = cpu_rq(cpu);
 	struct rq_flags rf;
 
+	balance_push_set(cpu, false);
 #ifdef CONFIG_SCHED_SMT
 	/*
 	 * When going up, increment the number of cores with SMT present.
@@ -7471,9 +7517,16 @@ int sched_cpu_activate(unsigned int cpu)
 
 int sched_cpu_deactivate(unsigned int cpu)
 {
+	struct rq *rq = cpu_rq(cpu);
+	struct rq_flags rf;
 	int ret;
 
+	rcu_read_lock();
+	nohz_balance_exit_idle(rq);
+	rcu_read_unlock();
+
 	set_cpu_active(cpu, false);
+	balance_push_set(cpu, true);
 	/*
 	 * We've cleared cpu_active_mask, wait for all preempt-disabled and RCU
 	 * users of this state to go away such that all new such users will
@@ -7486,6 +7539,14 @@ int sched_cpu_deactivate(unsigned int cpu)
 	synchronize_sched();
 #endif
 	synchronize_rcu();
+
+	/* Unthrottle offline groups before waiting for runnable tasks to drain. */
+	rq_lock_irqsave(rq, &rf);
+	if (rq->rd) {
+		BUG_ON(!cpumask_test_cpu(cpu, rq->rd->span));
+		set_rq_offline(rq);
+	}
+	rq_unlock_irqrestore(rq, &rf);
 
 #ifdef CONFIG_SCHED_SMT
 	/*
@@ -7500,7 +7561,16 @@ int sched_cpu_deactivate(unsigned int cpu)
 
 	ret = cpuset_cpu_inactive(cpu);
 	if (ret) {
+#ifdef CONFIG_SCHED_SMT
+		if (cpumask_weight(cpu_smt_mask(cpu)) == 2)
+			static_branch_inc_cpuslocked(&sched_smt_present);
+#endif
+		balance_push_set(cpu, false);
 		set_cpu_active(cpu, true);
+		rq_lock_irqsave(rq, &rf);
+		if (rq->rd)
+			set_rq_online(rq);
+		rq_unlock_irqrestore(rq, &rf);
 		return ret;
 	}
 	sched_domains_numa_masks_clear(cpu);
@@ -7528,23 +7598,17 @@ int sched_cpu_dying(unsigned int cpu)
 	struct rq *rq = cpu_rq(cpu);
 	struct rq_flags rf;
 
-	/* Handle pending wakeups and then migrate everything off */
 	sched_tick_stop(cpu);
 
+	/* Only the stopper should remain after sched_cpu_wait_empty(). */
 	rq_lock_irqsave(rq, &rf);
-
-	if (rq->rd) {
-		BUG_ON(!cpumask_test_cpu(cpu, rq->rd->span));
-		set_rq_offline(rq);
-	}
-	migrate_tasks(rq, &rf);
-	BUG_ON(rq->nr_running != 1);
+	WARN(rq->nr_running != 1 || rq->nr_pinned,
+	     "CPU%u not vacated: %u runnable, %u pinned\n",
+	     cpu, rq->nr_running, rq->nr_pinned);
 	rq_unlock_irqrestore(rq, &rf);
-
 
 	calc_load_migrate(rq);
 	update_max_interval();
-	nohz_balance_exit_idle(rq);
 	hrtick_clear(rq);
 	return 0;
 }

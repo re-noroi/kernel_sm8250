@@ -807,6 +807,9 @@ struct task_struct {
 	const struct cpumask		*cpus_ptr;
 	cpumask_t			cpus_allowed;
 	cpumask_t			cpus_requested;
+#ifdef CONFIG_SMP
+	unsigned short			migration_disabled;
+#endif
 
 #ifdef CONFIG_PREEMPT_RCU
 	int				rcu_read_lock_nesting;
