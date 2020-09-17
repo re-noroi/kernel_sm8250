@@ -325,34 +325,17 @@ static inline void preempt_notifier_init(struct preempt_notifier *notifier,
 
 #endif
 
-/**
- * migrate_disable - Prevent migration of the current task
- *
- * Maps to preempt_disable() which also disables preemption. Use
- * migrate_disable() to annotate that the intent is to prevent migration,
- * but not necessarily preemption.
- *
- * Can be invoked nested like preempt_disable() and needs the corresponding
- * number of migrate_enable() invocations.
+/*
+ * Pin current to its CPU across preemption and blocking. Nesting is allowed;
+ * only the outermost enable restores affinity. This is not mutual exclusion
+ * against other users of CPU-local data.
  */
-static __always_inline void migrate_disable(void)
-{
-	preempt_disable();
-}
-
-/**
- * migrate_enable - Allow migration of the current task
- *
- * Counterpart to migrate_disable().
- *
- * As migrate_disable() can be invoked nested, only the outermost invocation
- * reenables migration.
- *
- * Currently mapped to preempt_enable().
- */
-static __always_inline void migrate_enable(void)
-{
-	preempt_enable();
-}
+#ifdef CONFIG_SMP
+void migrate_disable(void);
+void migrate_enable(void);
+#else
+static inline void migrate_disable(void) { }
+static inline void migrate_enable(void) { }
+#endif
 
 #endif /* __LINUX_PREEMPT_H */
