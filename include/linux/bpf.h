@@ -1316,6 +1316,6 @@ static inline gfp_t bpf_memcg_flags(gfp_t flags)
 }
 
 struct btf_id_set;
-bool btf_id_set_contains(struct btf_id_set *set, u32 id);
+bool btf_id_set_contains(const struct btf_id_set *set, u32 id);
 
 #endif /* _LINUX_BPF_H */
