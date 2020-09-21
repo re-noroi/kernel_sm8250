@@ -3816,6 +3816,24 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 arg,
 	if (err)
 		return err;
 
+	if (type == PTR_TO_BTF_ID) {
+		const u32 *btf_id = fn->arg_btf_id[arg];
+
+		if (!btf_id || !*btf_id || !btf_vmlinux ||
+		    !btf_type_by_id(btf_vmlinux, *btf_id)) {
+			verbose(env, "verifier internal error: missing BTF ID\n");
+			return -EFAULT;
+		}
+
+		if (!btf_struct_ids_match(&env->log, reg->btf, reg->btf_id, reg->off,
+					  btf_vmlinux, *btf_id)) {
+			verbose(env, "R%d is of type %s but %s is expected\n",
+				regno, kernel_type_name(reg->btf, reg->btf_id),
+				kernel_type_name(btf_vmlinux, *btf_id));
+			return -EACCES;
+		}
+	}
+
 skip_type_check:
 	if (arg_type_is_release(arg_type)) {
 		if (!reg->ref_obj_id && !register_is_null(reg)) {
