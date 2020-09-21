@@ -359,7 +359,16 @@ struct bpf_func_proto {
 		enum bpf_arg_type arg_type[5];
 	};
 	bool (*allowed)(const struct bpf_prog *prog);
-	u32 *btf_id; /* BTF ids of arguments */
+	union {
+		struct {
+			u32 *arg1_btf_id;
+			u32 *arg2_btf_id;
+			u32 *arg3_btf_id;
+			u32 *arg4_btf_id;
+			u32 *arg5_btf_id;
+		};
+		u32 *arg_btf_id[5];
+	};
 };
 
 /* bpf_context is intentionally undefined structure. Pointer to bpf_context is
