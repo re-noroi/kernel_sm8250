@@ -1216,6 +1216,8 @@ int bpf_patch_call_args(struct bpf_insn *insn, u32 stack_depth);
 s32 bpf_call_args_imm(s16 idx);
 #endif
 
+struct btf *bpf_get_btf_vmlinux(void);
+
 /* Map specifics */
 struct xdp_buff;
 struct sk_buff;
