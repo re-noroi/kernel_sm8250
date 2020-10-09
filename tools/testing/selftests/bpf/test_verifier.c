@@ -4065,7 +4065,7 @@ static struct bpf_test tests[] = {
 		},
 		.prog_type = BPF_PROG_TYPE_SCHED_CLS,
 		.result = REJECT,
-		.errstr = "invalid access to packet, off=0 size=8, R5(id=1,off=0,r=0)",
+		.errstr = "invalid access to packet, off=0 size=8, R5(id=2,off=0,r=0)",
 		.flags = F_NEEDS_EFFICIENT_UNALIGNED_ACCESS,
 	},
 	{
@@ -15579,6 +15579,32 @@ static struct bpf_test tests[] = {
 		.errstr_unpriv = "R0 leaks addr",
 		.result_unpriv = REJECT,
 		.result = ACCEPT,
+	},
+	{
+		"regalloc, spill, JEQ",
+		.insns = {
+			BPF_MOV64_REG(BPF_REG_6, BPF_REG_1),
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 0),
+			BPF_MOV64_REG(BPF_REG_2, BPF_REG_10),
+			BPF_ALU64_IMM(BPF_ADD, BPF_REG_2, -8),
+			BPF_LD_MAP_FD(BPF_REG_1, 0),
+			BPF_EMIT_CALL(BPF_FUNC_map_lookup_elem),
+			BPF_STX_MEM(BPF_DW, BPF_REG_10, BPF_REG_0, -8), /* spill r0 */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0, 0),
+			/* The verifier will walk the rest twice with r0 == 0 and r0 == map_value */
+			BPF_EMIT_CALL(BPF_FUNC_get_prandom_u32),
+			BPF_MOV64_REG(BPF_REG_2, BPF_REG_0),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_2, 20, 0),
+			/* The verifier will walk the rest two more times with r0 == 20 and r0 == unknown */
+			BPF_LDX_MEM(BPF_DW, BPF_REG_3, BPF_REG_10, -8), /* fill r3 with map_value */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_3, 0, 1), /* skip ldx if map_value == NULL */
+			/* Buggy verifier will think that r3 == 20 here */
+			BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_3, 0), /* read from map_value */
+			BPF_EXIT_INSN(),
+		},
+		.fixup_map2 = { 4 },
+		.result = ACCEPT,
+		.prog_type = BPF_PROG_TYPE_TRACEPOINT,
 	},
 };
 
