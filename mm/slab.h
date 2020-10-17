@@ -279,9 +279,6 @@ static inline bool memcg_slab_pre_alloc_hook(struct kmem_cache *s,
 	if (!(flags & __GFP_ACCOUNT) && !(s->flags & SLAB_ACCOUNT))
 		return true;
 
-	if (memcg_kmem_bypass())
-		return true;
-
 	objcg = get_obj_cgroup_from_current();
 	if (!objcg)
 		return true;
