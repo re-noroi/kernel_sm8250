@@ -120,7 +120,7 @@ static int btf_parse_hdr(struct btf *btf)
 	}
 
 	if (hdr->magic != BTF_MAGIC) {
-		pr_debug("Invalid BTF magic:%x\n", hdr->magic);
+		pr_debug("Invalid BTF magic: %x\n", hdr->magic);
 		return -EINVAL;
 	}
 
@@ -134,33 +134,37 @@ static int btf_parse_hdr(struct btf *btf)
 		return -ENOTSUP;
 	}
 
-	meta_left = btf->data_size - sizeof(*hdr);
+	if (hdr->hdr_len < sizeof(*hdr) || hdr->hdr_len % 4)
+		return -EINVAL;
+	if (btf->data_size < hdr->hdr_len) {
+		pr_debug("BTF header len %u larger than data size %u\n",
+			 hdr->hdr_len, btf->data_size);
+		return -EINVAL;
+	}
+
+	meta_left = btf->data_size - hdr->hdr_len;
 	if (!meta_left) {
 		pr_debug("BTF has no data\n");
 		return -EINVAL;
 	}
 
-	if (meta_left < hdr->type_off) {
-		pr_debug("Invalid BTF type section offset:%u\n", hdr->type_off);
+	if (meta_left < (long long)hdr->str_off + hdr->str_len) {
+		pr_debug("Invalid BTF total size: %u\n", btf->data_size);
 		return -EINVAL;
 	}
 
-	if (meta_left < hdr->str_off) {
-		pr_debug("Invalid BTF string section offset:%u\n", hdr->str_off);
+	if ((long long)hdr->type_off + hdr->type_len > hdr->str_off) {
+		pr_debug("Invalid BTF data sections layout: type data at %u + %u, strings data at %u + %u\n",
+			 hdr->type_off, hdr->type_len, hdr->str_off, hdr->str_len);
 		return -EINVAL;
 	}
 
-	if (hdr->type_off >= hdr->str_off) {
-		pr_debug("BTF type section offset >= string section offset. No type?\n");
-		return -EINVAL;
-	}
-
-	if (hdr->type_off & 0x02) {
+	if (hdr->type_off % 4) {
 		pr_debug("BTF type section is not aligned to 4 bytes\n");
 		return -EINVAL;
 	}
 
-	btf->nohdr_data = btf->hdr + 1;
+	btf->nohdr_data = btf->data + hdr->hdr_len;
 
 	return 0;
 }
@@ -218,9 +222,9 @@ static int btf_parse_type_sec(struct btf *btf)
 	struct btf_header *hdr = btf->hdr;
 	void *nohdr_data = btf->nohdr_data;
 	void *next_type = nohdr_data + hdr->type_off;
-	void *end_type = nohdr_data + hdr->str_off;
+	void *end_type = next_type + hdr->type_len;
 
-	while (next_type < end_type) {
+	while (end_type - next_type >= (long)sizeof(struct btf_type)) {
 		struct btf_type *t = next_type;
 		int type_size;
 		int err;
@@ -228,10 +232,19 @@ static int btf_parse_type_sec(struct btf *btf)
 		type_size = btf_type_size(t);
 		if (type_size < 0)
 			return type_size;
+		if (type_size > end_type - next_type) {
+			pr_warning("BTF type [%u] is malformed\n", btf->nr_types + 1);
+			return -EINVAL;
+		}
 		next_type += type_size;
 		err = btf_add_type(btf, t);
 		if (err)
 			return err;
+	}
+
+	if (next_type != end_type) {
+		pr_warning("BTF types data is malformed\n");
+		return -EINVAL;
 	}
 
 	return 0;
@@ -239,6 +252,8 @@ static int btf_parse_type_sec(struct btf *btf)
 
 const struct btf_type *btf__type_by_id(const struct btf *btf, __u32 type_id)
 {
+	if (!type_id)
+		return &btf_void;
 	if (type_id > btf->nr_types)
 		return NULL;
 
