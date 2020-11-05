@@ -31,6 +31,9 @@ struct btf {
 		void *data;
 	};
 	struct btf_type **types;
+	struct btf *base_btf;
+	__u32 start_id;
+	__u32 start_str_off;
 	const char *strings;
 	void *nohdr_data;
 	__u32 nr_types;
@@ -147,7 +150,7 @@ static int btf_parse_hdr(struct btf *btf)
 	}
 
 	meta_left = btf->data_size - hdr->hdr_len;
-	if (!meta_left) {
+	if (!meta_left && !btf->base_btf) {
 		pr_debug("BTF has no data\n");
 		return -EINVAL;
 	}
@@ -179,8 +182,10 @@ static int btf_parse_str_sec(struct btf *btf)
 	const char *start = btf->nohdr_data + hdr->str_off;
 	const char *end = start + btf->hdr->str_len;
 
+	if (btf->base_btf && !hdr->str_len)
+		return 0;
 	if (!hdr->str_len || hdr->str_len - 1 > BTF_MAX_NAME_OFFSET ||
-	    start[0] || end[-1]) {
+	    (!btf->base_btf && start[0]) || end[-1]) {
 		pr_debug("Invalid BTF string section\n");
 		return -EINVAL;
 	}
@@ -241,7 +246,7 @@ static int btf_parse_type_sec(struct btf *btf)
 		if (type_size < 0)
 			return type_size;
 		if (type_size > end_type - next_type) {
-			pr_warning("BTF type [%u] is malformed\n", btf->nr_types + 1);
+			pr_warning("BTF type [%u] is malformed\n", btf->start_id + btf->nr_types);
 			return -EINVAL;
 		}
 		next_type += type_size;
@@ -260,17 +265,20 @@ static int btf_parse_type_sec(struct btf *btf)
 
 __u32 btf__get_nr_types(const struct btf *btf)
 {
-	return btf->nr_types;
+	return btf->start_id + btf->nr_types - 1;
 }
 
 const struct btf_type *btf__type_by_id(const struct btf *btf, __u32 type_id)
 {
 	if (!type_id)
 		return &btf_void;
-	if (type_id > btf->nr_types)
+	if (type_id < btf->start_id)
+		return btf__type_by_id(btf->base_btf, type_id);
+	if (type_id > btf__get_nr_types(btf))
 		return NULL;
 
-	return btf->types[type_id];
+	/* The pointer table reserves slot zero for void. */
+	return btf->types[type_id - btf->start_id + 1];
 }
 
 static bool btf_type_is_void(const struct btf_type *t)
@@ -365,8 +373,8 @@ __s32 btf__find_by_name(const struct btf *btf, const char *type_name)
 	if (!strcmp(type_name, "void"))
 		return 0;
 
-	for (i = 1; i <= btf->nr_types; i++) {
-		const struct btf_type *t = btf->types[i];
+	for (i = 1; i <= btf__get_nr_types(btf); i++) {
+		const struct btf_type *t = btf__type_by_id(btf, i);
 		const char *name = btf__name_by_offset(btf, t->name_off);
 
 		if (name && !strcmp(type_name, name))
@@ -389,7 +397,7 @@ void btf__free(struct btf *btf)
 	free(btf);
 }
 
-struct btf *btf__new(__u8 *data, __u32 size)
+static struct btf *btf_new(const void *data, __u32 size, struct btf *base_btf)
 {
 	struct btf *btf;
 	int err;
@@ -399,6 +407,12 @@ struct btf *btf__new(__u8 *data, __u32 size)
 		return ERR_PTR(-ENOMEM);
 
 	btf->fd = -1;
+	btf->start_id = 1;
+	if (base_btf) {
+		btf->base_btf = base_btf;
+		btf->start_id = btf__get_nr_types(base_btf) + 1;
+		btf->start_str_off = base_btf->hdr->str_len;
+	}
 
 	btf->data = malloc(size);
 	if (!btf->data) {
@@ -426,6 +440,11 @@ done:
 	}
 
 	return btf;
+}
+
+struct btf *btf__new(__u8 *data, __u32 size)
+{
+	return btf_new(data, size, NULL);
 }
 
 static int compare_vsi_off(const void *_a, const void *_b)
@@ -584,8 +603,10 @@ void btf__get_strings(const struct btf *btf, const char **strings,
 
 const char *btf__name_by_offset(const struct btf *btf, __u32 offset)
 {
-	if (offset < btf->hdr->str_len)
-		return &btf->strings[offset];
+	if (offset < btf->start_str_off)
+		return btf__name_by_offset(btf->base_btf, offset);
+	if (offset - btf->start_str_off < btf->hdr->str_len)
+		return &btf->strings[offset - btf->start_str_off];
 	else
 		return NULL;
 }
