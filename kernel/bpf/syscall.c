@@ -991,6 +991,12 @@ static int map_create(union bpf_attr *attr)
 			goto free_map;
 		}
 
+		if (btf_is_kernel(btf)) {
+			btf_put(btf);
+			err = -EACCES;
+			goto free_map;
+		}
+
 		err = map_check_btf(map, btf, attr->btf_key_type_id,
 				    attr->btf_value_type_id);
 		if (err) {
