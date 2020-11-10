@@ -219,6 +219,7 @@ struct btf {
 	refcount_t refcnt;
 	u32 id;
 	struct rcu_head rcu;
+	bool kernel_btf;
 };
 
 enum verifier_phase {
@@ -3698,6 +3699,7 @@ struct btf *btf_parse_vmlinux(void)
 
 	btf->data = __start_BTF;
 	btf->data_size = __stop_BTF - __start_BTF;
+	btf->kernel_btf = true;
 
 	err = btf_parse_hdr(env);
 	if (err)
