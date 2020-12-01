@@ -1682,7 +1682,7 @@ static struct bpf_map *sock_map_alloc(union bpf_attr *attr)
 	if (err && err != -EEXIST)
 		return ERR_PTR(err);
 
-	stab = kzalloc(sizeof(*stab), GFP_USER);
+	stab = kzalloc(sizeof(*stab), GFP_USER | __GFP_ACCOUNT);
 	if (!stab)
 		return ERR_PTR(-ENOMEM);
 
@@ -2201,7 +2201,7 @@ static struct bpf_map *sock_hash_alloc(union bpf_attr *attr)
 	if (err && err != -EEXIST)
 		return ERR_PTR(err);
 
-	htab = kzalloc(sizeof(*htab), GFP_USER);
+	htab = kzalloc(sizeof(*htab), GFP_USER | __GFP_ACCOUNT);
 	if (!htab)
 		return ERR_PTR(-ENOMEM);
 
@@ -2310,8 +2310,9 @@ static struct htab_elem *alloc_sock_hash_elem(struct bpf_htab *htab,
 			return ERR_PTR(-E2BIG);
 		}
 	}
-	l_new = kmalloc_node(htab->elem_size, GFP_ATOMIC | __GFP_NOWARN,
-			     htab->map.numa_node);
+	l_new = bpf_map_kmalloc_node(&htab->map, htab->elem_size,
+				     GFP_ATOMIC | __GFP_NOWARN,
+				     htab->map.numa_node);
 	if (!l_new) {
 		atomic_dec(&htab->count);
 		return ERR_PTR(-ENOMEM);
