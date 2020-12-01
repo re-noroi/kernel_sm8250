@@ -179,7 +179,7 @@ static struct bpf_map *dev_map_alloc(union bpf_attr *attr)
 	if (!capable(CAP_NET_ADMIN))
 		return ERR_PTR(-EPERM);
 
-	dtab = kzalloc(sizeof(*dtab), GFP_USER);
+	dtab = kzalloc(sizeof(*dtab), GFP_USER | __GFP_ACCOUNT);
 	if (!dtab)
 		return ERR_PTR(-ENOMEM);
 
@@ -554,12 +554,13 @@ static struct bpf_dtab_netdev *__dev_map_alloc_node(struct net *net,
 	struct xdp_bulk_queue *bq;
 	int cpu;
 
-	dev = kmalloc_node(sizeof(*dev), gfp, dtab->map.numa_node);
+	dev = bpf_map_kmalloc_node(&dtab->map, sizeof(*dev), gfp,
+				   dtab->map.numa_node);
 	if (!dev)
 		return ERR_PTR(-ENOMEM);
 
-	dev->bulkq = __alloc_percpu_gfp(sizeof(*dev->bulkq),
-					sizeof(void *), gfp);
+	dev->bulkq = bpf_map_alloc_percpu(&dtab->map, sizeof(*dev->bulkq),
+					  sizeof(void *), gfp);
 	if (!dev->bulkq) {
 		kfree(dev);
 		return ERR_PTR(-ENOMEM);
