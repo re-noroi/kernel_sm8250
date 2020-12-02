@@ -35,7 +35,8 @@ TEST_GEN_FILES = test_pkt_access.o test_xdp.o test_l4lb.o test_tcp_estats.o test
 	sockmap_verdict_prog.o dev_cgroup.o sample_ret0.o test_tracepoint.o \
 	test_l4lb_noinline.o test_xdp_noinline.o test_stacktrace_map.o \
 	sample_map_ret0.o test_tcpbpf_kern.o test_stacktrace_build_id.o \
-	sockmap_tcp_msg_prog.o connect4_prog.o connect6_prog.o test_adjust_tail.o \
+	sockmap_tcp_msg_prog.o bind4_prog.o bind6_prog.o \
+	connect4_prog.o connect6_prog.o test_adjust_tail.o \
 	test_btf_haskv.o test_btf_nokv.o test_sockmap_kern.o test_tunnel_kern.o \
 	test_get_stack_rawtp.o test_sockmap_kern.o test_sockhash_kern.o \
 	test_lwt_seg6local.o sendmsg4_prog.o sendmsg6_prog.o test_lirc_mode2_kern.o \
@@ -151,6 +152,9 @@ $(addprefix $(OUTPUT)/,$(GLOBAL_FUNC_OBJS)): $(OUTPUT)/%.o: %.c bpf_helpers.h
 
 $(OUTPUT)/test_global_func2.o: test_global_func1.c
 $(OUTPUT)/test_global_func4.o: test_global_func3.c
+
+vpath bind%_prog.c progs
+$(OUTPUT)/bind4_prog.o $(OUTPUT)/bind6_prog.o: bpf_helpers.h bpf_endian.h
 
 $(OUTPUT)/%.o: %.c
 	$(CLANG) $(CLANG_FLAGS) \
