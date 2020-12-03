@@ -17,6 +17,9 @@
 #include "libbpf_legacy.h"
 #include "libbpf.h"
 
+struct btf;
+struct btf *btf_get_from_fd(int btf_fd, struct btf *base_btf);
+
 #define BTF_INFO_ENC(kind, kind_flag, vlen) \
 	((!!(kind_flag) << 31) | ((kind) << 24) | ((vlen) & BTF_MAX_VLEN))
 #define BTF_TYPE_ENC(name, info, size_or_type) (name), (info), (size_or_type)
