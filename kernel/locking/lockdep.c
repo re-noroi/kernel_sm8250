@@ -1765,19 +1765,6 @@ check_noncircular(struct lock_list *root, struct lock_class *target,
 	return result;
 }
 
-static noinline int
-check_redundant(struct lock_list *root, struct lock_class *target,
-		struct lock_list **target_entry)
-{
-	int result;
-
-	debug_atomic_inc(nr_redundant_checks);
-
-	result = __bfs_forwards(root, target, class_equal, NULL, target_entry);
-
-	return result;
-}
-
 #if defined(CONFIG_TRACE_IRQFLAGS) && defined(CONFIG_PROVE_LOCKING)
 /*
  * Forwards and backwards subgraph searching, for the purposes of
@@ -2147,6 +2134,19 @@ check_prev_add_irq(struct task_struct *curr, struct held_lock *prev,
 	return 1;
 }
 #endif /* CONFIG_TRACE_IRQFLAGS */
+
+static noinline int
+check_redundant(struct lock_list *root, struct lock_class *target,
+		struct lock_list **target_entry)
+{
+	int result;
+
+	debug_atomic_inc(nr_redundant_checks);
+
+	result = __bfs_forwards(root, target, class_equal, NULL, target_entry);
+
+	return result;
+}
 
 static void inc_chains(int irq_context)
 {
