@@ -1431,6 +1431,7 @@ static inline int get_lock_depth(struct lock_list *child)
 static int __bfs(struct lock_list *source_entry,
 		 void *data,
 		 int (*match)(struct lock_list *entry, void *data),
+		 bool (*skip)(struct lock_list *entry, void *data),
 		 struct lock_list **target_entry,
 		 int forward)
 {
@@ -1440,6 +1441,9 @@ static int __bfs(struct lock_list *source_entry,
 	int ret = 1;
 
 	lockdep_assert_locked();
+
+	if (skip && skip(source_entry, data))
+		return ret;
 
 	if (match(source_entry, data)) {
 		*target_entry = source_entry;
@@ -1477,6 +1481,8 @@ static int __bfs(struct lock_list *source_entry,
 			if (!lock_accessed(entry)) {
 				unsigned int cq_depth;
 				mark_lock_accessed(entry, lock);
+				if (skip && skip(entry, data))
+					continue;
 				if (match(entry, data)) {
 					*target_entry = entry;
 					ret = 0;
@@ -1500,18 +1506,20 @@ exit:
 static inline int __bfs_forwards(struct lock_list *src_entry,
 			void *data,
 			int (*match)(struct lock_list *entry, void *data),
+			bool (*skip)(struct lock_list *entry, void *data),
 			struct lock_list **target_entry)
 {
-	return __bfs(src_entry, data, match, target_entry, 1);
+	return __bfs(src_entry, data, match, skip, target_entry, 1);
 
 }
 
 static inline int __bfs_backwards(struct lock_list *src_entry,
 			void *data,
 			int (*match)(struct lock_list *entry, void *data),
+			bool (*skip)(struct lock_list *entry, void *data),
 			struct lock_list **target_entry)
 {
-	return __bfs(src_entry, data, match, target_entry, 0);
+	return __bfs(src_entry, data, match, skip, target_entry, 0);
 
 }
 
@@ -1692,7 +1700,7 @@ static unsigned long __lockdep_count_forward_deps(struct lock_list *this)
 	unsigned long  count = 0;
 	struct lock_list *target_entry;
 
-	__bfs_forwards(this, (void *)&count, noop_count, &target_entry);
+	__bfs_forwards(this, (void *)&count, noop_count, NULL, &target_entry);
 
 	return count;
 }
@@ -1718,7 +1726,7 @@ static unsigned long __lockdep_count_backward_deps(struct lock_list *this)
 	unsigned long  count = 0;
 	struct lock_list *target_entry;
 
-	__bfs_backwards(this, (void *)&count, noop_count, &target_entry);
+	__bfs_backwards(this, (void *)&count, noop_count, NULL, &target_entry);
 
 	return count;
 }
@@ -1752,7 +1760,7 @@ check_noncircular(struct lock_list *root, struct lock_class *target,
 
 	debug_atomic_inc(nr_cyclic_checks);
 
-	result = __bfs_forwards(root, target, class_equal, target_entry);
+	result = __bfs_forwards(root, target, class_equal, NULL, target_entry);
 
 	return result;
 }
@@ -1765,7 +1773,7 @@ check_redundant(struct lock_list *root, struct lock_class *target,
 
 	debug_atomic_inc(nr_redundant_checks);
 
-	result = __bfs_forwards(root, target, class_equal, target_entry);
+	result = __bfs_forwards(root, target, class_equal, NULL, target_entry);
 
 	return result;
 }
@@ -1802,7 +1810,7 @@ find_usage_forwards(struct lock_list *root, enum lock_usage_bit bit,
 
 	debug_atomic_inc(nr_find_usage_forwards_checks);
 
-	result = __bfs_forwards(root, (void *)bit, usage_match, target_entry);
+	result = __bfs_forwards(root, (void *)bit, usage_match, NULL, target_entry);
 
 	return result;
 }
@@ -1825,7 +1833,7 @@ find_usage_backwards(struct lock_list *root, enum lock_usage_bit bit,
 
 	debug_atomic_inc(nr_find_usage_backwards_checks);
 
-	result = __bfs_backwards(root, (void *)bit, usage_match, target_entry);
+	result = __bfs_backwards(root, (void *)bit, usage_match, NULL, target_entry);
 
 	return result;
 }
