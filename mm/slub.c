@@ -1509,7 +1509,11 @@ static inline struct page *alloc_slab_page(struct kmem_cache *s,
 	else
 		page = __alloc_pages_node(node, flags, order);
 
-	if (page && charge_slab_page(page, flags, order, s)) {
+	if (!page)
+		return NULL;
+
+	page->objects = oo_objects(oo);
+	if (charge_slab_page(page, flags, order, s)) {
 		__free_pages(page, order);
 		page = NULL;
 	}
@@ -1663,8 +1667,6 @@ static struct page *allocate_slab(struct kmem_cache *s, gfp_t flags, int node)
 			goto out;
 		stat(s, ORDER_FALLBACK);
 	}
-
-	page->objects = oo_objects(oo);
 
 	order = compound_order(page);
 	page->slab_cache = s;
