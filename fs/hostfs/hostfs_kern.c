@@ -32,6 +32,8 @@ static inline struct hostfs_inode_info *HOSTFS_I(struct inode *inode)
 	return list_entry(inode, struct hostfs_inode_info, vfs_inode);
 }
 
+static struct kmem_cache *hostfs_inode_cache;
+
 #define FILE_HOSTFS_I(file) HOSTFS_I(file_inode(file))
 
 /* Changed in hostfs_args before the kernel starts running */
@@ -223,7 +225,7 @@ static struct inode *hostfs_alloc_inode(struct super_block *sb)
 {
 	struct hostfs_inode_info *hi;
 
-	hi = kmalloc(sizeof(*hi), GFP_KERNEL_ACCOUNT);
+	hi = kmem_cache_alloc(hostfs_inode_cache, GFP_KERNEL_ACCOUNT);
 	if (hi == NULL)
 		return NULL;
 	hi->fd = -1;
@@ -246,7 +248,7 @@ static void hostfs_evict_inode(struct inode *inode)
 static void hostfs_i_callback(struct rcu_head *head)
 {
 	struct inode *inode = container_of(head, struct inode, i_rcu);
-	kfree(HOSTFS_I(inode));
+	kmem_cache_free(hostfs_inode_cache, HOSTFS_I(inode));
 }
 
 static void hostfs_destroy_inode(struct inode *inode)
@@ -993,12 +995,22 @@ MODULE_ALIAS_FS("hostfs");
 
 static int __init init_hostfs(void)
 {
-	return register_filesystem(&hostfs_type);
+	int err;
+
+	hostfs_inode_cache = KMEM_CACHE(hostfs_inode_info, 0);
+	if (!hostfs_inode_cache)
+		return -ENOMEM;
+	err = register_filesystem(&hostfs_type);
+	if (err)
+		kmem_cache_destroy(hostfs_inode_cache);
+	return err;
 }
 
 static void __exit exit_hostfs(void)
 {
 	unregister_filesystem(&hostfs_type);
+	rcu_barrier();
+	kmem_cache_destroy(hostfs_inode_cache);
 }
 
 module_init(init_hostfs)
