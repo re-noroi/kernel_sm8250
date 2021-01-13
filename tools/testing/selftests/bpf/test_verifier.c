@@ -49,7 +49,7 @@
 #define MAX_INSNS	BPF_MAXINSNS
 #define MAX_TEST_INSNS	1000000
 #define MAX_FIXUPS	8
-#define MAX_NR_MAPS	13
+#define MAX_NR_MAPS	14
 #define MAX_TEST_RUNS	8
 #define POINTER_VALUE	0xcafe4all
 #define TEST_DATA_LEN	64
@@ -78,6 +78,7 @@ struct bpf_test {
 	int fixup_map_array_ro[MAX_FIXUPS];
 	int fixup_map_array_wo[MAX_FIXUPS];
 	int fixup_map_array_small[MAX_FIXUPS];
+	int fixup_map_ringbuf[MAX_FIXUPS];
 	const char *errstr;
 	const char *errstr_unpriv;
 	uint32_t retval, retval_unpriv, insn_processed;
@@ -16617,6 +16618,36 @@ BPF_SOCK_ADDR_LOAD(msg_src_ip6, 3, REJECT,
 		.result = REJECT,
 		.errstr = "unrecognized bpf_ld_imm64 insn",
 	},
+	{
+		"check valid spill/fill, ptr to mem",
+		.insns = {
+		/* reserve 8 byte ringbuf memory */
+		BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 0),
+		BPF_LD_MAP_FD(BPF_REG_1, 0),
+		BPF_MOV64_IMM(BPF_REG_2, 8),
+		BPF_MOV64_IMM(BPF_REG_3, 0),
+		BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_ringbuf_reserve),
+		/* store a pointer to the reserved memory in R6 */
+		BPF_MOV64_REG(BPF_REG_6, BPF_REG_0),
+		/* check whether the reservation was successful */
+		BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0, 6),
+		/* spill R6(mem) into the stack */
+		BPF_STX_MEM(BPF_DW, BPF_REG_10, BPF_REG_6, -8),
+		/* fill it back in R7 */
+		BPF_LDX_MEM(BPF_DW, BPF_REG_7, BPF_REG_10, -8),
+		/* should be able to access *(R7) = 0 */
+		BPF_ST_MEM(BPF_DW, BPF_REG_7, 0, 0),
+		/* submit the reserved ringbuf memory */
+		BPF_MOV64_REG(BPF_REG_1, BPF_REG_7),
+		BPF_MOV64_IMM(BPF_REG_2, 0),
+		BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_ringbuf_submit),
+		BPF_MOV64_IMM(BPF_REG_0, 0),
+		BPF_EXIT_INSN(),
+		},
+		.fixup_map_ringbuf = { 1 },
+		.result = ACCEPT,
+		.result_unpriv = ACCEPT,
+	},
 };
 
 static int probe_filter_length(const struct bpf_insn *fp)
@@ -16860,6 +16891,7 @@ static void do_test_fixup(struct bpf_test *test, enum bpf_map_type prog_type,
 	int *fixup_map_array_ro = test->fixup_map_array_ro;
 	int *fixup_map_array_wo = test->fixup_map_array_wo;
 	int *fixup_map_array_small = test->fixup_map_array_small;
+	int *fixup_map_ringbuf = test->fixup_map_ringbuf;
 
 	/* Allocating HTs with 1 elem is fine here, since we only test
 	 * for verifier and not do a runtime lookup, so the only thing
@@ -16976,6 +17008,13 @@ static void do_test_fixup(struct bpf_test *test, enum bpf_map_type prog_type,
 			prog[*fixup_map_array_small].imm = map_fds[12];
 			fixup_map_array_small++;
 		} while (*fixup_map_array_small);
+	}
+	if (*fixup_map_ringbuf) {
+		map_fds[13] = create_map(BPF_MAP_TYPE_RINGBUF, 0, 0, getpagesize());
+		do {
+			prog[*fixup_map_ringbuf].imm = map_fds[13];
+			fixup_map_ringbuf++;
+		} while (*fixup_map_ringbuf);
 	}
 }
 
@@ -17096,6 +17135,12 @@ static void do_test_single(struct bpf_test *test, bool unpriv,
 	if (test->fixup_map_spin_lock[0] &&
 	    ((unpriv && set_admin(false)) || map_fds[8] < 0)) {
 		puts("FAIL spin lock test setup");
+		(*errors)++;
+		fd_prog = -1;
+		goto close_fds;
+	}
+	if (test->fixup_map_ringbuf[0] && map_fds[13] < 0) {
+		puts("FAIL ring buffer test setup");
 		(*errors)++;
 		fd_prog = -1;
 		goto close_fds;
