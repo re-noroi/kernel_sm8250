@@ -13082,6 +13082,462 @@ static struct bpf_test tests[] = {
 		.retval = 2,
 	},
 	{
+		"BPF_ATOMIC_AND without fetch",
+		.insns = {
+			/* val = 0x110; */
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 0x110),
+			/* atomic_and(&val, 0x011); */
+			BPF_MOV64_IMM(BPF_REG_1, 0x011),
+			BPF_ATOMIC_OP(BPF_DW, BPF_AND, BPF_REG_10, BPF_REG_1, -8),
+			/* if (val != 0x010) exit(2); */
+			BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_10, -8),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0x010, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 2),
+			BPF_EXIT_INSN(),
+			/* r1 should not be clobbered, no BPF_FETCH flag */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 0x011, 1),
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"BPF_ATOMIC_AND with fetch",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 123),
+			/* val = 0x110; */
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 0x110),
+			/* old = atomic_fetch_and(&val, 0x011); */
+			BPF_MOV64_IMM(BPF_REG_1, 0x011),
+			BPF_ATOMIC_OP(BPF_DW, BPF_AND | BPF_FETCH, BPF_REG_10, BPF_REG_1, -8),
+			/* if (old != 0x110) exit(3); */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 0x110, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 3),
+			BPF_EXIT_INSN(),
+			/* if (val != 0x010) exit(2); */
+			BPF_LDX_MEM(BPF_DW, BPF_REG_1, BPF_REG_10, -8),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 0x010, 2),
+			BPF_MOV64_IMM(BPF_REG_1, 2),
+			BPF_EXIT_INSN(),
+			/* Check R0 wasn't clobbered (for fear of x86 JIT bug) */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 123, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+			/* exit(0); */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"BPF_ATOMIC_AND with fetch 32bit",
+		.insns = {
+			/* r0 = (s64) -1 */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_ALU64_IMM(BPF_SUB, BPF_REG_0, 1),
+			/* val = 0x110; */
+			BPF_ST_MEM(BPF_W, BPF_REG_10, -4, 0x110),
+			/* old = atomic_fetch_and(&val, 0x011); */
+			BPF_MOV32_IMM(BPF_REG_1, 0x011),
+			BPF_ATOMIC_OP(BPF_W, BPF_AND | BPF_FETCH, BPF_REG_10, BPF_REG_1, -4),
+			/* if (old != 0x110) exit(3); */
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_1, 0x110, 2),
+			BPF_MOV32_IMM(BPF_REG_0, 3),
+			BPF_EXIT_INSN(),
+			/* if (val != 0x010) exit(2); */
+			BPF_LDX_MEM(BPF_W, BPF_REG_1, BPF_REG_10, -4),
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_1, 0x010, 2),
+			BPF_MOV32_IMM(BPF_REG_1, 2),
+			BPF_EXIT_INSN(),
+			/* Check R0 wasn't clobbered (for fear of x86 JIT bug)
+			 * It should be -1 so add 1 to get exit code.
+			 */
+			BPF_ALU64_IMM(BPF_ADD, BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"atomic compare-and-exchange smoketest - 64bit",
+		.insns = {
+			/* val = 3; */
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 3),
+			/* old = atomic_cmpxchg(&val, 2, 4); */
+			BPF_MOV64_IMM(BPF_REG_1, 4),
+			BPF_MOV64_IMM(BPF_REG_0, 2),
+			BPF_ATOMIC_OP(BPF_DW, BPF_CMPXCHG, BPF_REG_10, BPF_REG_1, -8),
+			/* if (old != 3) exit(2); */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 3, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 2),
+			BPF_EXIT_INSN(),
+			/* if (val != 3) exit(3); */
+			BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_10, -8),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 3, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 3),
+			BPF_EXIT_INSN(),
+			/* old = atomic_cmpxchg(&val, 3, 4); */
+			BPF_MOV64_IMM(BPF_REG_1, 4),
+			BPF_MOV64_IMM(BPF_REG_0, 3),
+			BPF_ATOMIC_OP(BPF_DW, BPF_CMPXCHG, BPF_REG_10, BPF_REG_1, -8),
+			/* if (old != 3) exit(4); */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 3, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 4),
+			BPF_EXIT_INSN(),
+			/* if (val != 4) exit(5); */
+			BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_10, -8),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 4, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 5),
+			BPF_EXIT_INSN(),
+			/* exit(0); */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"atomic compare-and-exchange smoketest - 32bit",
+		.insns = {
+			/* val = 3; */
+			BPF_ST_MEM(BPF_W, BPF_REG_10, -4, 3),
+			/* old = atomic_cmpxchg(&val, 2, 4); */
+			BPF_MOV32_IMM(BPF_REG_1, 4),
+			BPF_MOV32_IMM(BPF_REG_0, 2),
+			BPF_ATOMIC_OP(BPF_W, BPF_CMPXCHG, BPF_REG_10, BPF_REG_1, -4),
+			/* if (old != 3) exit(2); */
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_0, 3, 2),
+			BPF_MOV32_IMM(BPF_REG_0, 2),
+			BPF_EXIT_INSN(),
+			/* if (val != 3) exit(3); */
+			BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_10, -4),
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_0, 3, 2),
+			BPF_MOV32_IMM(BPF_REG_0, 3),
+			BPF_EXIT_INSN(),
+			/* old = atomic_cmpxchg(&val, 3, 4); */
+			BPF_MOV32_IMM(BPF_REG_1, 4),
+			BPF_MOV32_IMM(BPF_REG_0, 3),
+			BPF_ATOMIC_OP(BPF_W, BPF_CMPXCHG, BPF_REG_10, BPF_REG_1, -4),
+			/* if (old != 3) exit(4); */
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_0, 3, 2),
+			BPF_MOV32_IMM(BPF_REG_0, 4),
+			BPF_EXIT_INSN(),
+			/* if (val != 4) exit(5); */
+			BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_10, -4),
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_0, 4, 2),
+			BPF_MOV32_IMM(BPF_REG_0, 5),
+			BPF_EXIT_INSN(),
+			/* exit(0); */
+			BPF_MOV32_IMM(BPF_REG_0, 0),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"Can't use cmpxchg on uninit src reg",
+		.insns = {
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 3),
+			BPF_MOV64_IMM(BPF_REG_0, 3),
+			BPF_ATOMIC_OP(BPF_DW, BPF_CMPXCHG, BPF_REG_10, BPF_REG_2, -8),
+			BPF_EXIT_INSN(),
+		},
+		.result = REJECT,
+		.errstr = "!read_ok",
+	},
+	{
+		"Can't use cmpxchg on uninit memory",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 3),
+			BPF_MOV64_IMM(BPF_REG_2, 4),
+			BPF_ATOMIC_OP(BPF_DW, BPF_CMPXCHG, BPF_REG_10, BPF_REG_2, -8),
+			BPF_EXIT_INSN(),
+		},
+		.result = REJECT,
+		.errstr = "invalid read from stack",
+	},
+	{
+		"BPF_ATOMIC_FETCH_ADD smoketest - 64bit",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			/* Write 3 to stack */
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 3),
+			/* Put a 1 in R1, add it to the 3 on the stack, and load the value back into R1 */
+			BPF_MOV64_IMM(BPF_REG_1, 1),
+			BPF_ATOMIC_OP(BPF_DW, BPF_ADD | BPF_FETCH, BPF_REG_10, BPF_REG_1, -8),
+			/* Check the value we loaded back was 3 */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 3, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+			/* Load value from stack */
+			BPF_LDX_MEM(BPF_DW, BPF_REG_1, BPF_REG_10, -8),
+			/* Check value loaded from stack was 4 */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 4, 1),
+			BPF_MOV64_IMM(BPF_REG_0, 2),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"BPF_ATOMIC_FETCH_ADD smoketest - 32bit",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			/* Write 3 to stack */
+			BPF_ST_MEM(BPF_W, BPF_REG_10, -4, 3),
+			/* Put a 1 in R1, add it to the 3 on the stack, and load the value back into R1 */
+			BPF_MOV32_IMM(BPF_REG_1, 1),
+			BPF_ATOMIC_OP(BPF_W, BPF_ADD | BPF_FETCH, BPF_REG_10, BPF_REG_1, -4),
+			/* Check the value we loaded back was 3 */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 3, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+			/* Load value from stack */
+			BPF_LDX_MEM(BPF_W, BPF_REG_1, BPF_REG_10, -4),
+			/* Check value loaded from stack was 4 */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 4, 1),
+			BPF_MOV64_IMM(BPF_REG_0, 2),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"Can't use ATM_FETCH_ADD on frame pointer",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 3),
+			BPF_ATOMIC_OP(BPF_DW, BPF_ADD | BPF_FETCH, BPF_REG_10, BPF_REG_10, -8),
+			BPF_EXIT_INSN(),
+		},
+		.result = REJECT,
+		.errstr_unpriv = "R10 leaks addr into mem",
+		.errstr = "frame pointer is read only",
+	},
+	{
+		"Can't use ATM_FETCH_ADD on uninit src reg",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 3),
+			BPF_ATOMIC_OP(BPF_DW, BPF_ADD | BPF_FETCH, BPF_REG_10, BPF_REG_2, -8),
+			BPF_EXIT_INSN(),
+		},
+		.result = REJECT,
+		/* It happens that the address leak check is first, but it would also be
+		 * complain about the fact that we're trying to modify R10.
+		 */
+		.errstr = "!read_ok",
+	},
+	{
+		"Can't use ATM_FETCH_ADD on uninit dst reg",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_ATOMIC_OP(BPF_DW, BPF_ADD | BPF_FETCH, BPF_REG_2, BPF_REG_0, -8),
+			BPF_EXIT_INSN(),
+		},
+		.result = REJECT,
+		/* It happens that the address leak check is first, but it would also be
+		 * complain about the fact that we're trying to modify R10.
+		 */
+		.errstr = "!read_ok",
+	},
+	{
+		"BPF_ATOMIC OR without fetch",
+		.insns = {
+			/* val = 0x110; */
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 0x110),
+			/* atomic_or(&val, 0x011); */
+			BPF_MOV64_IMM(BPF_REG_1, 0x011),
+			BPF_ATOMIC_OP(BPF_DW, BPF_OR, BPF_REG_10, BPF_REG_1, -8),
+			/* if (val != 0x111) exit(2); */
+			BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_10, -8),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0x111, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 2),
+			BPF_EXIT_INSN(),
+			/* r1 should not be clobbered, no BPF_FETCH flag */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 0x011, 1),
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"BPF_ATOMIC OR with fetch",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 123),
+			/* val = 0x110; */
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 0x110),
+			/* old = atomic_fetch_or(&val, 0x011); */
+			BPF_MOV64_IMM(BPF_REG_1, 0x011),
+			BPF_ATOMIC_OP(BPF_DW, BPF_OR | BPF_FETCH, BPF_REG_10, BPF_REG_1, -8),
+			/* if (old != 0x110) exit(3); */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 0x110, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 3),
+			BPF_EXIT_INSN(),
+			/* if (val != 0x111) exit(2); */
+			BPF_LDX_MEM(BPF_DW, BPF_REG_1, BPF_REG_10, -8),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 0x111, 2),
+			BPF_MOV64_IMM(BPF_REG_1, 2),
+			BPF_EXIT_INSN(),
+			/* Check R0 wasn't clobbered (for fear of x86 JIT bug) */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 123, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+			/* exit(0); */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"BPF_ATOMIC OR with fetch 32bit",
+		.insns = {
+			/* r0 = (s64) -1 */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_ALU64_IMM(BPF_SUB, BPF_REG_0, 1),
+			/* val = 0x110; */
+			BPF_ST_MEM(BPF_W, BPF_REG_10, -4, 0x110),
+			/* old = atomic_fetch_or(&val, 0x011); */
+			BPF_MOV32_IMM(BPF_REG_1, 0x011),
+			BPF_ATOMIC_OP(BPF_W, BPF_OR | BPF_FETCH, BPF_REG_10, BPF_REG_1, -4),
+			/* if (old != 0x110) exit(3); */
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_1, 0x110, 2),
+			BPF_MOV32_IMM(BPF_REG_0, 3),
+			BPF_EXIT_INSN(),
+			/* if (val != 0x111) exit(2); */
+			BPF_LDX_MEM(BPF_W, BPF_REG_1, BPF_REG_10, -4),
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_1, 0x111, 2),
+			BPF_MOV32_IMM(BPF_REG_1, 2),
+			BPF_EXIT_INSN(),
+			/* Check R0 wasn't clobbered (for fear of x86 JIT bug)
+			 * It should be -1 so add 1 to get exit code.
+			 */
+			BPF_ALU64_IMM(BPF_ADD, BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"atomic exchange smoketest - 64bit",
+		.insns = {
+			/* val = 3; */
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 3),
+			/* old = atomic_xchg(&val, 4); */
+			BPF_MOV64_IMM(BPF_REG_1, 4),
+			BPF_ATOMIC_OP(BPF_DW, BPF_XCHG, BPF_REG_10, BPF_REG_1, -8),
+			/* if (old != 3) exit(1); */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 3, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+			/* if (val != 4) exit(2); */
+			BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_10, -8),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 4, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 2),
+			BPF_EXIT_INSN(),
+			/* exit(0); */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"atomic exchange smoketest - 32bit",
+		.insns = {
+			/* val = 3; */
+			BPF_ST_MEM(BPF_W, BPF_REG_10, -4, 3),
+			/* old = atomic_xchg(&val, 4); */
+			BPF_MOV32_IMM(BPF_REG_1, 4),
+			BPF_ATOMIC_OP(BPF_W, BPF_XCHG, BPF_REG_10, BPF_REG_1, -4),
+			/* if (old != 3) exit(1); */
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_1, 3, 2),
+			BPF_MOV32_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+			/* if (val != 4) exit(2); */
+			BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_10, -4),
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_0, 4, 2),
+			BPF_MOV32_IMM(BPF_REG_0, 2),
+			BPF_EXIT_INSN(),
+			/* exit(0); */
+			BPF_MOV32_IMM(BPF_REG_0, 0),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"BPF_ATOMIC XOR without fetch",
+		.insns = {
+			/* val = 0x110; */
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 0x110),
+			/* atomic_xor(&val, 0x011); */
+			BPF_MOV64_IMM(BPF_REG_1, 0x011),
+			BPF_ATOMIC_OP(BPF_DW, BPF_XOR, BPF_REG_10, BPF_REG_1, -8),
+			/* if (val != 0x101) exit(2); */
+			BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_10, -8),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0x101, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 2),
+			BPF_EXIT_INSN(),
+			/* r1 should not be clobbered, no BPF_FETCH flag */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 0x011, 1),
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"BPF_ATOMIC XOR with fetch",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 123),
+			/* val = 0x110; */
+			BPF_ST_MEM(BPF_DW, BPF_REG_10, -8, 0x110),
+			/* old = atomic_fetch_xor(&val, 0x011); */
+			BPF_MOV64_IMM(BPF_REG_1, 0x011),
+			BPF_ATOMIC_OP(BPF_DW, BPF_XOR | BPF_FETCH, BPF_REG_10, BPF_REG_1, -8),
+			/* if (old != 0x110) exit(3); */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 0x110, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 3),
+			BPF_EXIT_INSN(),
+			/* if (val != 0x101) exit(2); */
+			BPF_LDX_MEM(BPF_DW, BPF_REG_1, BPF_REG_10, -8),
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_1, 0x101, 2),
+			BPF_MOV64_IMM(BPF_REG_1, 2),
+			BPF_EXIT_INSN(),
+			/* Check R0 wasn't clobbered (fxor fear of x86 JIT bug) */
+			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 123, 2),
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+			/* exit(0); */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
+		"BPF_ATOMIC XOR with fetch 32bit",
+		.insns = {
+			/* r0 = (s64) -1 */
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_ALU64_IMM(BPF_SUB, BPF_REG_0, 1),
+			/* val = 0x110; */
+			BPF_ST_MEM(BPF_W, BPF_REG_10, -4, 0x110),
+			/* old = atomic_fetch_xor(&val, 0x011); */
+			BPF_MOV32_IMM(BPF_REG_1, 0x011),
+			BPF_ATOMIC_OP(BPF_W, BPF_XOR | BPF_FETCH, BPF_REG_10, BPF_REG_1, -4),
+			/* if (old != 0x110) exit(3); */
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_1, 0x110, 2),
+			BPF_MOV32_IMM(BPF_REG_0, 3),
+			BPF_EXIT_INSN(),
+			/* if (val != 0x101) exit(2); */
+			BPF_LDX_MEM(BPF_W, BPF_REG_1, BPF_REG_10, -4),
+			BPF_JMP32_IMM(BPF_JEQ, BPF_REG_1, 0x101, 2),
+			BPF_MOV32_IMM(BPF_REG_1, 2),
+			BPF_EXIT_INSN(),
+			/* Check R0 wasn't clobbered (fxor fear of x86 JIT bug)
+			 * It should be -1 so add 1 to get exit code.
+			 */
+			BPF_ALU64_IMM(BPF_ADD, BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+		},
+		.result = ACCEPT,
+	},
+	{
 		"xadd/w check unaligned stack",
 		.insns = {
 			BPF_MOV64_IMM(BPF_REG_0, 1),
