@@ -92,6 +92,14 @@ extern ssize_t arch_cpu_release(const char *, size_t);
 #define CPU_POST_DEAD		0x0009 /* CPU successfully unplugged */
 #define CPU_BROKEN		0x000B /* CPU did not die properly */
 
+extern struct cpumask __cpu_dying_mask;
+#define cpu_dying_mask ((const struct cpumask *)&__cpu_dying_mask)
+
+static inline bool cpu_dying(unsigned int cpu)
+{
+	return IS_ENABLED(CONFIG_SMP) && cpumask_test_cpu(cpu, cpu_dying_mask);
+}
+
 #ifdef CONFIG_SMP
 extern bool cpuhp_tasks_frozen;
 int cpu_up(unsigned int cpu);
