@@ -745,6 +745,26 @@ int __cgroup_bpf_run_filter_sock_addr(struct sock *sk,
 }
 EXPORT_SYMBOL(__cgroup_bpf_run_filter_sock_addr);
 
+int __cgroup_bpf_run_filter_bind(struct sock *sk, struct sockaddr *uaddr,
+				 enum cgroup_bpf_attach_type atype, u32 *flags)
+{
+	struct bpf_sock_addr_kern ctx = {
+		.sk = sk,
+		.uaddr = uaddr,
+	};
+	struct cgroup *cgrp;
+	int ret;
+
+	if (atype != CGROUP_INET4_BIND && atype != CGROUP_INET6_BIND)
+		return -EINVAL;
+
+	cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
+	ret = BPF_PROG_RUN_ARRAY_FLAGS(cgrp->bpf.effective[atype], &ctx,
+				       bpf_prog_run, flags);
+	return ret == 1 ? 0 : -EPERM;
+}
+EXPORT_SYMBOL(__cgroup_bpf_run_filter_bind);
+
 /**
  * __cgroup_bpf_run_filter_sock_ops() - Run a program on a sock
  * @sk: socket to get cgroup from
