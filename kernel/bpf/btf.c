@@ -4334,7 +4334,8 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 		const struct bpf_iter_prog_aux *aux;
 		u32 i;
 
-		aux = container_of(prog->aux, struct bpf_iter_prog_aux, aux);
+		aux = container_of(prog->aux, struct bpf_iter_prog_aux,
+				   runtime.aux);
 		for (i = 0; i < aux->ctx_arg_info_size; i++) {
 			const struct bpf_ctx_arg_aux *arg = &aux->ctx_arg_info[i];
 

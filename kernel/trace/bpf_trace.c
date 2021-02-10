@@ -1493,11 +1493,19 @@ struct bpf_raw_event_map *bpf_find_raw_tracepoint(const char *name)
 static __always_inline
 void __bpf_trace_run(struct bpf_prog *prog, u64 *args)
 {
-	rcu_read_lock();
+	struct bpf_prog_runtime *runtime = bpf_prog_runtime(prog->aux);
+
 	preempt_disable();
+	if (unlikely(this_cpu_inc_return(*runtime->active) != 1)) {
+		atomic64_inc(&runtime->misses);
+		goto out;
+	}
+	rcu_read_lock();
 	(void) bpf_prog_run(prog, args);
-	preempt_enable();
 	rcu_read_unlock();
+out:
+	this_cpu_dec(*runtime->active);
+	preempt_enable();
 }
 
 #define UNPACK(...)			__VA_ARGS__

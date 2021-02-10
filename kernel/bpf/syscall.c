@@ -1819,6 +1819,8 @@ static void bpf_prog_show_fdinfo(struct seq_file *m, struct file *filp)
 		   prog_tag,
 		   prog->pages * 1ULL << PAGE_SHIFT,
 		   prog->aux->id);
+	seq_printf(m, "recursion_misses:\t%llu\n",
+		   (u64)atomic64_read(&bpf_prog_runtime(prog->aux)->misses));
 }
 #endif
 

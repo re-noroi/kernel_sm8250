@@ -686,6 +686,18 @@ struct bpf_prog_aux {
 	struct bpf_func_info_aux *func_info_aux;
 };
 
+/* Private allocation shared across program reallocations and JIT clones. */
+struct bpf_prog_runtime {
+	struct bpf_prog_aux aux;
+	int __percpu *active;
+	atomic64_t misses;
+};
+
+static inline struct bpf_prog_runtime *bpf_prog_runtime(struct bpf_prog_aux *aux)
+{
+	return container_of(aux, struct bpf_prog_runtime, aux);
+}
+
 /* Stored after the padded entries of BPF_MAP_TYPE_PROG_ARRAY only. */
 struct bpf_prog_array_owner {
 	const struct btf_type *attach_func_proto;
@@ -1115,7 +1127,7 @@ struct bpf_iter_aux_info {
 
 /* Keep a private snapshot: target registration may end after verification. */
 struct bpf_iter_prog_aux {
-	struct bpf_prog_aux aux;
+	struct bpf_prog_runtime runtime;
 	u32 ctx_arg_info_size;
 	struct bpf_ctx_arg_aux ctx_arg_info[BPF_ITER_CTX_ARG_MAX];
 };

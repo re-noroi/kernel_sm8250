@@ -361,7 +361,8 @@ bool bpf_iter_prog_supported(struct bpf_prog *prog)
 	if (tinfo) {
 		struct bpf_iter_prog_aux *aux;
 
-		aux = container_of(prog->aux, struct bpf_iter_prog_aux, aux);
+		aux = container_of(prog->aux, struct bpf_iter_prog_aux,
+				   runtime.aux);
 		aux->ctx_arg_info_size = tinfo->reg_info->ctx_arg_info_size;
 		memcpy(aux->ctx_arg_info, tinfo->reg_info->ctx_arg_info,
 		       sizeof(aux->ctx_arg_info));

@@ -92,8 +92,8 @@ struct bpf_prog *__bpf_prog_alloc(unsigned int size, gfp_t gfp_extra_flags,
 				  bool iter)
 {
 	gfp_t gfp_flags = bpf_memcg_flags(GFP_KERNEL | __GFP_ZERO | gfp_extra_flags);
-	size_t aux_size = sizeof(struct bpf_prog_aux);
-	struct bpf_prog_aux *aux;
+	size_t aux_size = sizeof(struct bpf_prog_runtime);
+	struct bpf_prog_runtime *runtime;
 	struct bpf_prog *fp;
 
 	size = round_up(size, PAGE_SIZE);
@@ -105,14 +105,22 @@ struct bpf_prog *__bpf_prog_alloc(unsigned int size, gfp_t gfp_extra_flags,
 	if (iter)
 		aux_size = sizeof(struct bpf_iter_prog_aux);
 #endif
-	aux = kzalloc(aux_size, bpf_memcg_flags(GFP_KERNEL | gfp_extra_flags));
-	if (aux == NULL) {
+	runtime = kzalloc(aux_size, gfp_flags);
+	if (!runtime) {
+		vfree(fp);
+		return NULL;
+	}
+
+	runtime->active = alloc_percpu_gfp(int, gfp_flags);
+	if (!runtime->active) {
+		kfree(runtime);
 		vfree(fp);
 		return NULL;
 	}
 
 	fp->pages = size / PAGE_SIZE;
-	fp->aux = aux;
+	atomic64_set(&runtime->misses, 0);
+	fp->aux = &runtime->aux;
 	fp->aux->prog = fp;
 	fp->jit_requested = ebpf_jit_enabled();
 #ifdef CONFIG_BPF_JIT
@@ -249,6 +257,8 @@ struct bpf_prog *bpf_prog_realloc(struct bpf_prog *fp_old, unsigned int size,
 
 void __bpf_prog_free(struct bpf_prog *fp)
 {
+	if (fp->aux)
+		free_percpu(bpf_prog_runtime(fp->aux)->active);
 	kfree(fp->aux);
 	vfree(fp);
 }
