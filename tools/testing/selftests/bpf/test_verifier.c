@@ -13090,7 +13090,7 @@ static struct bpf_test tests[] = {
 			BPF_MOV64_IMM(BPF_REG_1, 0x011),
 			BPF_ATOMIC_OP(BPF_DW, BPF_AND, BPF_REG_10, BPF_REG_1, -8),
 			/* if (val != 0x010) exit(2); */
-			BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_10, -8),
+			BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_10, -8),
 			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0x010, 2),
 			BPF_MOV64_IMM(BPF_REG_0, 2),
 			BPF_EXIT_INSN(),
@@ -13346,7 +13346,7 @@ static struct bpf_test tests[] = {
 			BPF_MOV64_IMM(BPF_REG_1, 0x011),
 			BPF_ATOMIC_OP(BPF_DW, BPF_OR, BPF_REG_10, BPF_REG_1, -8),
 			/* if (val != 0x111) exit(2); */
-			BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_10, -8),
+			BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_10, -8),
 			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0x111, 2),
 			BPF_MOV64_IMM(BPF_REG_0, 2),
 			BPF_EXIT_INSN(),
@@ -13469,7 +13469,7 @@ static struct bpf_test tests[] = {
 			BPF_MOV64_IMM(BPF_REG_1, 0x011),
 			BPF_ATOMIC_OP(BPF_DW, BPF_XOR, BPF_REG_10, BPF_REG_1, -8),
 			/* if (val != 0x101) exit(2); */
-			BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_10, -8),
+			BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_10, -8),
 			BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0x101, 2),
 			BPF_MOV64_IMM(BPF_REG_0, 2),
 			BPF_EXIT_INSN(),
