@@ -4768,10 +4768,29 @@ again:
 	return true;
 }
 
+static int btf_global_arg_size(struct bpf_verifier_log *log, const struct btf *btf,
+			       const struct btf_type *ptr, u32 arg, u32 *size)
+{
+	const struct btf_type *t = btf_type_skip_modifiers(btf, ptr->type, NULL);
+	const struct btf_type *ref = btf_resolve_size(btf, t, size);
+
+	if (IS_ERR(ref)) {
+		bpf_log(log, "arg#%u reference type %s size cannot be determined: %ld\n",
+			arg, btf_kind_str[BTF_INFO_KIND(t->info)], PTR_ERR(ref));
+		return -EINVAL;
+	}
+	/* The region and stack bounds checks take signed access sizes. */
+	if (*size >= BPF_MAX_VAR_SIZ) {
+		bpf_log(log, "arg#%u reference size %u is too large\n", arg, *size);
+		return -EINVAL;
+	}
+	return 0;
+}
+
 static int btf_check_func_arg_match(struct bpf_verifier_env *env,
 				    const struct btf *btf, u32 func_id,
 				    struct bpf_reg_state *regs,
-				    bool processing_call)
+				    bool ptr_to_mem_ok, bool processing_call)
 {
 	struct bpf_verifier_log *log = &env->log;
 	const char *func_name;
@@ -4824,6 +4843,9 @@ static int btf_check_func_arg_match(struct bpf_verifier_env *env,
 			return -EINVAL;
 		}
 
+		if (check_func_arg_reg_off(env, reg, regno, ARG_DONTCARE))
+			return -EINVAL;
+
 		if (btf_get_prog_ctx_type(log, btf, t, env->prog->type, i)) {
 			/* If function expects ctx type in BTF check that caller
 			 * is passing PTR_TO_CTX.
@@ -4834,12 +4856,13 @@ static int btf_check_func_arg_match(struct bpf_verifier_env *env,
 					i, btf_kind_str[BTF_INFO_KIND(t->info)]);
 				return -EINVAL;
 			}
-			if (processing_call) {
-				if (check_func_arg_reg_off(env, reg, regno, ARG_DONTCARE))
-					return -EINVAL;
-			} else if (check_ptr_off_reg(env, reg, regno)) {
+		} else if (ptr_to_mem_ok && processing_call) {
+			u32 type_size;
+
+			if (btf_global_arg_size(log, btf, t, i, &type_size))
 				return -EINVAL;
-			}
+			if (check_mem_reg(env, reg, regno, type_size))
+				return -EINVAL;
 		} else {
 			return -EINVAL;
 		}
@@ -4860,6 +4883,7 @@ int btf_check_subprog_arg_match(struct bpf_verifier_env *env, int subprog,
 {
 	struct bpf_prog *prog = env->prog;
 	struct btf *btf = prog->aux->btf;
+	bool is_global;
 	u32 btf_id;
 	int err;
 
@@ -4873,7 +4897,8 @@ int btf_check_subprog_arg_match(struct bpf_verifier_env *env, int subprog,
 	if (prog->aux->func_info_aux[subprog].unreliable)
 		return -EINVAL;
 
-	err = btf_check_func_arg_match(env, btf, btf_id, regs, false);
+	is_global = prog->aux->func_info_aux[subprog].linkage == BTF_FUNC_GLOBAL;
+	err = btf_check_func_arg_match(env, btf, btf_id, regs, is_global, false);
 
 	/* Compiler optimizations can remove arguments from static functions
 	 * or mismatched type can be passed into a global function.
@@ -4889,7 +4914,7 @@ int btf_check_subprog_arg_match(struct bpf_verifier_env *env, int subprog,
  * EFAULT - there is a verifier bug. Abort verification.
  * EINVAL - there is a type mismatch or BTF is not available.
  * 0 - BTF matches with what bpf_reg_state expects.
- * Only PTR_TO_CTX and SCALAR_VALUE states are recognized.
+ * Global calls also accept bounded memory arguments.
  *
  * NOTE: the code is duplicated from btf_check_subprog_arg_match()
  * because btf_check_func_arg_match() is still doing both. Once that
@@ -4901,6 +4926,7 @@ int btf_check_subprog_call(struct bpf_verifier_env *env, int subprog,
 {
 	struct bpf_prog *prog = env->prog;
 	struct btf *btf = prog->aux->btf;
+	bool is_global;
 	u32 btf_id;
 	int err;
 
@@ -4914,7 +4940,8 @@ int btf_check_subprog_call(struct bpf_verifier_env *env, int subprog,
 	if (prog->aux->func_info_aux[subprog].unreliable)
 		return -EINVAL;
 
-	err = btf_check_func_arg_match(env, btf, btf_id, regs, true);
+	is_global = prog->aux->func_info_aux[subprog].linkage == BTF_FUNC_GLOBAL;
+	err = btf_check_func_arg_match(env, btf, btf_id, regs, is_global, true);
 
 	/* Compiler optimizations can remove arguments from static functions
 	 * or mismatched type can be passed into a global function.
@@ -4930,7 +4957,7 @@ int btf_check_subprog_call(struct bpf_verifier_env *env, int subprog,
  * EFAULT - there is a verifier bug. Abort verification.
  * EINVAL - cannot convert BTF.
  * 0 - Successfully converted BTF into bpf_reg_state
- * (either PTR_TO_CTX or SCALAR_VALUE).
+ * (context, scalar or nullable memory).
  */
 int btf_prepare_func_args(struct bpf_verifier_env *env, int subprog,
 			  struct bpf_reg_state *reg)
@@ -4997,9 +5024,7 @@ int btf_prepare_func_args(struct bpf_verifier_env *env, int subprog,
 			tname);
 		return -EINVAL;
 	}
-	/* Convert BTF function arguments into verifier types.
-	 * Only PTR_TO_CTX and SCALAR are supported atm.
-	 */
+	/* Convert BTF function arguments into verifier types. */
 	for (i = 0; i < nargs; i++) {
 		t = btf_type_by_id(btf, args[i].type);
 		while (btf_type_is_modifier(t))
@@ -5008,9 +5033,14 @@ int btf_prepare_func_args(struct bpf_verifier_env *env, int subprog,
 			reg[i + 1].type = SCALAR_VALUE;
 			continue;
 		}
-		if (btf_type_is_ptr(t) &&
-		    btf_get_prog_ctx_type(log, btf, t, prog->type, i)) {
-			reg[i + 1].type = PTR_TO_CTX;
+		if (btf_type_is_ptr(t)) {
+			if (btf_get_prog_ctx_type(log, btf, t, prog->type, i)) {
+				reg[i + 1].type = PTR_TO_CTX;
+				continue;
+			}
+			if (btf_global_arg_size(log, btf, t, i, &reg[i + 1].mem_size))
+				return -EINVAL;
+			reg[i + 1].type = PTR_TO_MEM | PTR_MAYBE_NULL;
 			continue;
 		}
 		bpf_log(log, "Arg#%d type %s in %s() is not supported yet.\n",
