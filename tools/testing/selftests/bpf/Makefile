@@ -28,7 +28,9 @@ TEST_GEN_PROGS = test_verifier test_tag test_maps test_lru_map test_lpm_map test
 
 GLOBAL_FUNC_OBJS := test_global_func1.o test_global_func2.o test_global_func3.o \
 	test_global_func4.o test_global_func5.o test_global_func6.o test_global_func7.o \
-	test_global_func8.o
+	test_global_func8.o test_global_func9.o test_global_func10.o \
+	test_global_func11.o test_global_func12.o test_global_func13.o \
+	test_global_func14.o test_global_func15.o test_global_func16.o test_global_func_args.o
 
 TEST_GEN_FILES = test_pkt_access.o test_xdp.o test_l4lb.o test_tcp_estats.o test_obj_id.o \
 	test_pkt_md_access.o test_xdp_redirect.o test_xdp_meta.o sockmap_parse_prog.o     \

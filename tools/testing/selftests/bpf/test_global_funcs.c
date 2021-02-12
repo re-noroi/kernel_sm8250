@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
+#include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include "bpf_rlimit.h"
 
@@ -52,6 +53,50 @@ struct test_def {
 	const char *err_str;
 };
 
+static int test_global_func_args(void)
+{
+	static const int expected[] = { 0, 1, 100, 101, 42, 43, 1 };
+	unsigned char packet[64] = { 0 };
+	struct bpf_object *obj = NULL;
+	struct bpf_map *map;
+	__u32 retval, duration, i;
+	int err, prog_fd, value;
+
+	err = bpf_prog_load("test_global_func_args.o", BPF_PROG_TYPE_CGROUP_SKB,
+			    &obj, &prog_fd);
+	if (err)
+		return err;
+	map = bpf_object__find_map_by_name(obj, "values");
+	if (!map) {
+		err = -1;
+		goto out;
+	}
+	/* A missing store of zero must not pass on a fresh array. */
+	i = 0;
+	value = -1;
+	err = bpf_map_update_elem(bpf_map__fd(map), &i, &value, BPF_ANY);
+	if (err)
+		goto out;
+	err = bpf_prog_test_run(prog_fd, 1, packet, sizeof(packet), NULL, NULL,
+				&retval, &duration);
+	if (err || retval) {
+		fprintf(stderr, "global args: test run failed\n");
+		err = -1;
+		goto out;
+	}
+	for (i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+		if (bpf_map_lookup_elem(bpf_map__fd(map), &i, &value) ||
+		    value != expected[i]) {
+			fprintf(stderr, "global args: index %u expected %d\n",
+				i, expected[i]);
+		err = -1;
+		}
+	}
+out:
+	bpf_object__close(obj);
+	return err;
+}
+
 int main(void)
 {
 	struct test_def tests[] = {
@@ -68,6 +113,21 @@ int main(void)
 		{ BPF_PROG_TYPE_SCHED_CLS, "test_global_func7.o",
 		  "foo() doesn't return scalar" },
 		{ BPF_PROG_TYPE_CGROUP_SKB, "test_global_func8.o" },
+		{ BPF_PROG_TYPE_CGROUP_SKB, "test_global_func9.o" },
+		{ BPF_PROG_TYPE_CGROUP_SKB, "test_global_func10.o",
+		  "invalid indirect read from stack" },
+		{ BPF_PROG_TYPE_CGROUP_SKB, "test_global_func11.o",
+		  "Caller passes invalid args into func#1" },
+		{ BPF_PROG_TYPE_CGROUP_SKB, "test_global_func12.o",
+		  "invalid mem access 'mem_or_null'" },
+		{ BPF_PROG_TYPE_CGROUP_SKB, "test_global_func13.o",
+		  "Caller passes invalid args into func#1" },
+		{ BPF_PROG_TYPE_CGROUP_SKB, "test_global_func14.o",
+		  "reference type FWD size cannot be determined" },
+		{ BPF_PROG_TYPE_CGROUP_SKB, "test_global_func15.o",
+		  "At program exit the register R0 has" },
+		{ BPF_PROG_TYPE_CGROUP_SKB, "test_global_func16.o",
+		  "invalid indirect read from stack" },
 	};
 	int err, failures = 0;
 	size_t i;
@@ -84,5 +144,8 @@ int main(void)
 			failures++;
 		}
 	}
+	err_str = NULL;
+	if (test_global_func_args())
+		failures++;
 	return failures != 0;
 }
