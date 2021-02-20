@@ -15,6 +15,7 @@
 #include <linux/smp_types.h>
 
 typedef void (*smp_call_func_t)(void *info);
+typedef bool (*smp_cond_func_t)(int cpu, void *info);
 
 /*
  * structure shares (partial) layout with struct irq_work
