@@ -27,6 +27,7 @@
 #include <asm/cacheflush.h>
 #include <asm/debug-monitors.h>
 #include <asm/set_memory.h>
+#include <trace/hooks/memory.h>
 
 #include "bpf_jit.h"
 
@@ -997,6 +998,10 @@ skip_init_ctx:
 			prog = orig_prog;
 			goto out_off;
 		}
+		trace_android_vh_set_memory_ro((unsigned long)header,
+					       header->size >> PAGE_SHIFT);
+		trace_android_vh_set_memory_x((unsigned long)header,
+					      header->size >> PAGE_SHIFT);
 	} else {
 		jit_data->ctx = ctx;
 		jit_data->image = image_ptr;
