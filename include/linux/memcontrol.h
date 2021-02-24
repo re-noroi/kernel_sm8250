@@ -1490,9 +1490,6 @@ static inline bool mem_cgroup_under_socket_pressure(struct mem_cgroup *memcg)
 
 #ifdef CONFIG_MEMCG_KMEM
 bool mem_cgroup_kmem_disabled(void);
-int __memcg_kmem_charge(struct mem_cgroup *memcg, gfp_t gfp,
-			unsigned int nr_pages);
-void __memcg_kmem_uncharge(struct mem_cgroup *memcg, unsigned int nr_pages);
 int __memcg_kmem_charge_page(struct page *page, gfp_t gfp, int order);
 void __memcg_kmem_uncharge_page(struct page *page, int order);
 
