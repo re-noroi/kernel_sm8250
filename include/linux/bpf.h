@@ -25,6 +25,7 @@
 #include <linux/memcontrol.h>
 #include <linux/uaccess.h>
 
+struct bpf_func_state;
 struct bpf_verifier_env;
 struct bpf_verifier_log;
 struct perf_event;
@@ -102,6 +103,12 @@ struct bpf_map_ops {
 	struct bpf_local_storage __rcu ** (*map_owner_storage_ptr)(void *owner);
 	__poll_t (*map_poll)(struct bpf_map *map, struct file *filp,
 			     struct poll_table_struct *pts);
+
+	int (*map_set_for_each_callback_args)(struct bpf_verifier_env *env,
+					      struct bpf_func_state *caller,
+					      struct bpf_func_state *callee);
+	int (*map_for_each_callback)(struct bpf_map *map, void *callback_fn,
+				     void *callback_ctx, u64 flags);
 };
 
 struct bpf_map_memory {
