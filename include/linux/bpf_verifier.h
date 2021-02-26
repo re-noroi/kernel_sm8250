@@ -178,6 +178,8 @@ struct bpf_func_state {
 	 */
 	u32 subprogno;
 
+	bool in_callback_fn;
+
 	/* The following fields should be last. See copy_func_state() */
 	int acquired_refs;
 	struct bpf_reference_state *refs;
