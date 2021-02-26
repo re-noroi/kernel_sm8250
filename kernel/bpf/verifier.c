@@ -222,6 +222,7 @@ struct bpf_call_arg_meta {
 	int ref_obj_id;
 	u8 release_regno;
 	int func_id;
+	u32 subprogno;
 };
 
 struct btf *btf_vmlinux;
@@ -448,6 +449,7 @@ static const char *reg_type_str(struct bpf_verifier_env *env,
 		[PTR_TO_TCP_SOCK]	= "tcp_sock",
 		[PTR_TO_MEM]		= "mem",
 		[PTR_TO_BTF_ID]		= "ptr_",
+		[PTR_TO_FUNC]		= "func",
 		[PTR_TO_MAP_KEY]	= "map_key",
 	};
 
@@ -2150,6 +2152,7 @@ static int mark_chain_precision_stack(struct bpf_verifier_env *env, int spi)
 static bool is_spillable_regtype(enum bpf_reg_type type)
 {
 	switch (base_type(type)) {
+	case PTR_TO_FUNC:
 	case PTR_TO_MAP_KEY:
 	case PTR_TO_MAP_VALUE:
 	case PTR_TO_STACK:
@@ -3694,6 +3697,8 @@ static const struct bpf_reg_types ringbuf_mem_types = { .types = { PTR_TO_MEM | 
 static const struct bpf_reg_types const_map_ptr_types = { .types = { CONST_PTR_TO_MAP } };
 static const struct bpf_reg_types spin_lock_types = { .types = { PTR_TO_MAP_VALUE } };
 static const struct bpf_reg_types btf_ptr_types = { .types = { PTR_TO_BTF_ID } };
+static const struct bpf_reg_types func_ptr_types = { .types = { PTR_TO_FUNC } };
+static const struct bpf_reg_types stack_ptr_types = { .types = { PTR_TO_STACK } };
 
 static const struct bpf_reg_types *compatible_reg_types[__BPF_ARG_TYPE_MAX] = {
 	[ARG_PTR_TO_MAP_KEY]		= &mem_types,
@@ -3709,6 +3714,8 @@ static const struct bpf_reg_types *compatible_reg_types[__BPF_ARG_TYPE_MAX] = {
 	[ARG_PTR_TO_MEM]		= &mem_types,
 	[ARG_PTR_TO_RINGBUF_MEM]	= &ringbuf_mem_types,
 	[ARG_PTR_TO_BTF_ID]		= &btf_ptr_types,
+	[ARG_PTR_TO_FUNC]		= &func_ptr_types,
+	[ARG_PTR_TO_STACK]		= &stack_ptr_types,
 };
 
 static int check_reg_type(struct bpf_verifier_env *env, u32 regno,
@@ -3940,6 +3947,8 @@ skip_type_check:
 		err = check_helper_mem_access(env, regno,
 					      meta->map_ptr->value_size, false,
 					      meta);
+	} else if (arg_type == ARG_PTR_TO_FUNC) {
+		meta->subprogno = reg->subprogno;
 	} else if (base_type(arg_type) == ARG_PTR_TO_MEM) {
 		/* Variable-size buffers are checked with the next argument. */
 		meta->raw_mode = arg_type & MEM_UNINIT;
