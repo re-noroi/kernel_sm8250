@@ -110,6 +110,11 @@ static inline bool btf_is_any_enum(const struct btf_type *t)
 	       BTF_INFO_KIND(t->info) == BTF_KIND_ENUM64;
 }
 
+static inline bool btf_type_is_scalar(const struct btf_type *t)
+{
+	return btf_type_is_int(t) || btf_is_any_enum(t);
+}
+
 static inline u64 btf_enum64_value(const struct btf_enum64 *e)
 {
 	return ((u64)e->val_hi32 << 32) | e->val_lo32;
