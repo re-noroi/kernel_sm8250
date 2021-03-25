@@ -691,6 +691,7 @@ struct bpf_prog_runtime {
 	struct bpf_prog_aux aux;
 	int __percpu *active;
 	atomic64_t misses;
+	struct bpf_kfunc_desc_tab *kfunc_tab;
 	unsigned long *atomic_faults; /* subprogram JIT passes only */
 };
 

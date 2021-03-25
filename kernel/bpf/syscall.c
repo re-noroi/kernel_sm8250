@@ -1777,6 +1777,7 @@ static void __bpf_prog_put_noref(struct bpf_prog *prog, bool deferred)
 	btf_put(prog->aux->btf);
 	kvfree(prog->aux->jited_linfo);
 	kvfree(prog->aux->linfo);
+	kfree(bpf_prog_runtime(prog->aux)->kfunc_tab);
 
 	if (deferred)
 		call_rcu(&prog->aux->rcu, __bpf_prog_put_rcu);

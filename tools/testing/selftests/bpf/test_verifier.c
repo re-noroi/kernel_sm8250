@@ -11137,7 +11137,7 @@ static struct bpf_test tests[] = {
 	{
 		"calls: wrong src reg",
 		.insns = {
-			BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 2, 0, 0),
+			BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 3, 0, 0),
 			BPF_MOV64_IMM(BPF_REG_0, 1),
 			BPF_EXIT_INSN(),
 		},
