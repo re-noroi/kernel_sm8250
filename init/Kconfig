@@ -1828,6 +1828,7 @@ config KALLSYMS_BASE_RELATIVE
 config BPF_SYSCALL
 	bool "Enable bpf() system call"
 	select BPF
+	select BINARY_PRINTF
 	select IRQ_WORK
 	select TASKS_TRACE_RCU
 	default n
