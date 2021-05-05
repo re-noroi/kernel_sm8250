@@ -118,14 +118,6 @@ static __always_inline void context_tracking_guest_exit(void)
 		__ct_user_exit(CONTEXT_GUEST);
 }
 
-static __always_inline void vtime_account_guest_exit(void)
-{
-	if (vtime_accounting_cpu_enabled())
-		vtime_guest_exit(current);
-	else
-		current->flags &= ~PF_VCPU;
-}
-
 static __always_inline void guest_exit_irqoff(void)
 {
 	context_tracking_guest_exit();
@@ -141,18 +133,11 @@ static inline void guest_enter_irqoff(void)
 	 * to assume that it's the stime pending cputime
 	 * to flush.
 	 */
-	vtime_account_system(current);
-	current->flags |= PF_VCPU;
+	vtime_account_guest_enter();
 	rcu_virt_note_context_switch(smp_processor_id());
 }
 
 static __always_inline void context_tracking_guest_exit(void) { }
-
-static __always_inline void vtime_account_guest_exit(void)
-{
-	vtime_account_system(current);
-	current->flags &= ~PF_VCPU;
-}
 
 static __always_inline void guest_exit_irqoff(void)
 {
