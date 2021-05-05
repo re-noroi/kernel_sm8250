@@ -68,6 +68,20 @@ static inline void exception_exit(enum ctx_state prev_ctx)
 	}
 }
 
+static __always_inline bool context_tracking_guest_enter(void)
+{
+	if (context_tracking_is_enabled())
+		__ct_user_enter(CONTEXT_GUEST);
+
+	return context_tracking_cpu_is_enabled();
+}
+
+static __always_inline void context_tracking_guest_exit(void)
+{
+	if (context_tracking_is_enabled())
+		__ct_user_exit(CONTEXT_GUEST);
+}
+
 #define CT_WARN_ON(cond) WARN_ON(context_tracking_is_enabled() && (cond))
 
 #else
@@ -79,6 +93,8 @@ static inline int exception_enter(void) { return 0; }
 static inline void exception_exit(enum ctx_state prev_ctx) { }
 static inline int ct_state(void) { return -1; }
 static inline int __ct_state(void) { return -1; }
+static inline bool context_tracking_guest_enter(void) { return false; }
+static inline void context_tracking_guest_exit(void) { }
 #define CT_WARN_ON(cond) do { } while (0)
 #endif /* !CONFIG_CONTEXT_TRACKING_USER */
 
@@ -89,62 +105,34 @@ static inline void context_tracking_init(void) { }
 #endif /* CONFIG_CONTEXT_TRACKING_USER_FORCE */
 
 
-#ifdef CONFIG_VIRT_CPU_ACCOUNTING_GEN
 /* must be called with irqs disabled */
 static inline void guest_enter_irqoff(void)
 {
-	if (vtime_accounting_cpu_enabled())
-		vtime_guest_enter(current);
-	else
-		current->flags |= PF_VCPU;
+	/*
+	 * This is running in ioctl context so its safe to assume that it's the
+	 * stime pending cputime to flush.
+	 */
+	vtime_account_guest_enter();
 
-	if (context_tracking_is_enabled())
-		__context_tracking_enter(CONTEXT_GUEST);
-
-	/* KVM does not hold any references to rcu protected data when it
+	/*
+	 * KVM does not hold any references to rcu protected data when it
 	 * switches CPU into a guest mode. In fact switching to a guest mode
 	 * is very similar to exiting to userspace from rcu point of view. In
 	 * addition CPU may stay in a guest mode for quite a long time (up to
 	 * one time slice). Lets treat guest mode as quiescent state, just like
 	 * we do with user-mode execution.
 	 */
-	if (!context_tracking_cpu_is_enabled())
+	if (!context_tracking_guest_enter())
 		rcu_virt_note_context_switch(smp_processor_id());
-}
-
-static __always_inline void context_tracking_guest_exit(void)
-{
-	if (context_tracking_is_enabled())
-		__ct_user_exit(CONTEXT_GUEST);
 }
 
 static __always_inline void guest_exit_irqoff(void)
 {
 	context_tracking_guest_exit();
 
-	vtime_account_guest_exit();
-}
-
-#else
-static inline void guest_enter_irqoff(void)
-{
-	/*
-	 * This is running in ioctl context so its safe
-	 * to assume that it's the stime pending cputime
-	 * to flush.
-	 */
-	vtime_account_guest_enter();
-	rcu_virt_note_context_switch(smp_processor_id());
-}
-
-static __always_inline void context_tracking_guest_exit(void) { }
-
-static __always_inline void guest_exit_irqoff(void)
-{
 	/* Flush the guest cputime we spent on the guest */
 	vtime_account_guest_exit();
 }
-#endif /* CONFIG_VIRT_CPU_ACCOUNTING_GEN */
 
 static inline void guest_enter(void)
 {
