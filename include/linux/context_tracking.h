@@ -112,10 +112,15 @@ static inline void guest_enter_irqoff(void)
 		rcu_virt_note_context_switch(smp_processor_id());
 }
 
-static inline void guest_exit_irqoff(void)
+static __always_inline void context_tracking_guest_exit(void)
 {
 	if (context_tracking_is_enabled())
-		__context_tracking_exit(CONTEXT_GUEST);
+		__ct_user_exit(CONTEXT_GUEST);
+}
+
+static __always_inline void guest_exit_irqoff(void)
+{
+	context_tracking_guest_exit();
 
 	if (vtime_accounting_cpu_enabled())
 		vtime_guest_exit(current);
@@ -136,7 +141,9 @@ static inline void guest_enter_irqoff(void)
 	rcu_virt_note_context_switch(smp_processor_id());
 }
 
-static inline void guest_exit_irqoff(void)
+static __always_inline void context_tracking_guest_exit(void) { }
+
+static __always_inline void guest_exit_irqoff(void)
 {
 	/* Flush the guest cputime we spent on the guest */
 	vtime_account_system(current);
