@@ -37,6 +37,7 @@
 #include <linux/bug.h>
 #include <linux/sched/signal.h>
 #include <linux/module.h>
+#include <linux/splice.h>
 #include <crypto/aead.h>
 
 #include <net/strparser.h>
@@ -627,7 +628,7 @@ sendpage_end:
 	return ret;
 }
 
-static struct sk_buff *tls_wait_data(struct sock *sk, int flags,
+static struct sk_buff *tls_wait_data(struct sock *sk, bool nonblock,
 				     long timeo, int *err)
 {
 	struct tls_context *tls_ctx = tls_get_ctx(sk);
@@ -654,7 +655,7 @@ static struct sk_buff *tls_wait_data(struct sock *sk, int flags,
 		if (sock_flag(sk, SOCK_DONE))
 			return NULL;
 
-		if ((flags & MSG_DONTWAIT) || !timeo) {
+		if (nonblock || !timeo) {
 			*err = -EAGAIN;
 			return NULL;
 		}
@@ -896,7 +897,7 @@ int tls_sw_recvmsg(struct sock *sk,
 		bool zc = false;
 		int chunk = 0;
 
-		skb = tls_wait_data(sk, flags, timeo, &err);
+		skb = tls_wait_data(sk, flags & MSG_DONTWAIT, timeo, &err);
 		if (!skb)
 			goto recv_end;
 
@@ -992,9 +993,9 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
 
 	lock_sock(sk);
 
-	timeo = sock_rcvtimeo(sk, flags & MSG_DONTWAIT);
+	timeo = sock_rcvtimeo(sk, flags & SPLICE_F_NONBLOCK);
 
-	skb = tls_wait_data(sk, flags, timeo, &err);
+	skb = tls_wait_data(sk, flags & SPLICE_F_NONBLOCK, timeo, &err);
 	if (!skb)
 		goto splice_read_end;
 
