@@ -870,7 +870,7 @@ int bpf_set_link_xdp_fd(int ifindex, int fd, __u32 flags)
 
 cleanup:
 	close(sock);
-	return ret;
+	return libbpf_err(ret);
 }
 
 int bpf_load_btf(void *btf, __u32 btf_size, char *log_buf, __u32 log_buf_size,

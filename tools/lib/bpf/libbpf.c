@@ -1140,8 +1140,9 @@ static int bpf_object__init_btf(struct bpf_object *obj,
 
 	if (btf_data) {
 		obj->btf = btf__new(btf_data->d_buf, btf_data->d_size);
-		if (IS_ERR(obj->btf)) {
-			err = PTR_ERR(obj->btf);
+		err = libbpf_get_error(obj->btf);
+		if (err) {
+			obj->btf = NULL;
 			pr_warning("Error loading ELF section %s: %d.\n",
 				   BTF_ELF_SEC, err);
 			goto out;
@@ -1154,6 +1155,8 @@ static int bpf_object__init_btf(struct bpf_object *obj,
 		}
 	}
 	if (btf_ext_data) {
+		int ext_err;
+
 		if (!obj->btf) {
 			pr_debug("Ignore ELF section %s because its depending ELF section %s is not found.\n",
 				 BTF_EXT_ELF_SEC, BTF_ELF_SEC);
@@ -1161,17 +1164,17 @@ static int bpf_object__init_btf(struct bpf_object *obj,
 		}
 		obj->btf_ext = btf_ext__new(btf_ext_data->d_buf,
 					    btf_ext_data->d_size);
-		if (IS_ERR(obj->btf_ext)) {
-			pr_warning("Error loading ELF section %s: %ld. Ignored and continue.\n",
-				   BTF_EXT_ELF_SEC, PTR_ERR(obj->btf_ext));
+		ext_err = libbpf_get_error(obj->btf_ext);
+		if (ext_err) {
+			pr_warning("Error loading ELF section %s: %d. Ignored and continue.\n",
+				   BTF_EXT_ELF_SEC, ext_err);
 			obj->btf_ext = NULL;
 			goto out;
 		}
 	}
 out:
-	if (err || IS_ERR(obj->btf)) {
-		if (!IS_ERR_OR_NULL(obj->btf))
-			btf__free(obj->btf);
+	if (err) {
+		btf__free(obj->btf);
 		obj->btf = NULL;
 	}
 	return 0;
@@ -1377,7 +1380,7 @@ bpf_object__find_program_by_title(struct bpf_object *obj, const char *title)
 		if (pos->section_name && !strcmp(pos->section_name, title))
 			return pos;
 	}
-	return NULL;
+	return errno = ENOENT, NULL;
 }
 
 static bool bpf_object__shndx_is_data(const struct bpf_object *obj,
@@ -1578,7 +1581,7 @@ int bpf_map__reuse_fd(struct bpf_map *map, int fd)
 
 	err = bpf_obj_get_info_by_fd(fd, &info, &len);
 	if (err)
-		return err;
+		return libbpf_err(-errno);
 
 	name_len = strlen(info.name);
 	if (name_len == BPF_OBJ_NAME_LEN - 1 && strncmp(map->name, info.name, name_len) == 0)
@@ -1587,7 +1590,7 @@ int bpf_map__reuse_fd(struct bpf_map *map, int fd)
 		new_name = strdup(info.name);
 
 	if (!new_name)
-		return -errno;
+		return libbpf_err(-errno);
 
 	new_fd = open("/", O_RDONLY | O_CLOEXEC);
 	if (new_fd < 0) {
@@ -1625,7 +1628,7 @@ err_close_new_fd:
 	close(new_fd);
 err_free_new_name:
 	free(new_name);
-	return err;
+	return libbpf_err(err);
 }
 
 static int
@@ -2267,13 +2270,13 @@ bpf_program__load(struct bpf_program *prog,
 		if (prog->preprocessor) {
 			pr_warning("Internal error: can't load program '%s'\n",
 				   prog->section_name);
-			return -LIBBPF_ERRNO__INTERNAL;
+			return libbpf_err(-LIBBPF_ERRNO__INTERNAL);
 		}
 
 		prog->instances.fds = malloc(sizeof(int));
 		if (!prog->instances.fds) {
 			pr_warning("Not enough memory for BPF fds\n");
-			return -ENOMEM;
+			return libbpf_err(-ENOMEM);
 		}
 		prog->instances.nr = 1;
 		prog->instances.fds[0] = -1;
@@ -2333,7 +2336,7 @@ out:
 			   prog->section_name);
 	zfree(&prog->insns);
 	prog->insns_cnt = 0;
-	return err;
+	return libbpf_err(err);
 }
 
 static bool bpf_program__is_function_storage(struct bpf_program *prog,
@@ -2437,13 +2440,13 @@ out:
 struct bpf_object *bpf_object__open_xattr(struct bpf_object_open_attr *attr)
 {
 	/* param validation */
-	if (!attr->file)
-		return NULL;
+	if (!attr || !attr->file)
+		return errno = EINVAL, NULL;
 
 	pr_debug("loading %s\n", attr->file);
 
-	return __bpf_object__open(attr->file, NULL, 0,
-				  bpf_prog_type__needs_kver(attr->prog_type));
+	return libbpf_ptr(__bpf_object__open(attr->file, NULL, 0,
+					     bpf_prog_type__needs_kver(attr->prog_type)));
 }
 
 struct bpf_object *bpf_object__open(const char *path)
@@ -2463,8 +2466,8 @@ struct bpf_object *bpf_object__open_buffer(void *obj_buf,
 	char tmp_name[64];
 
 	/* param validation */
-	if (!obj_buf || obj_buf_sz <= 0)
-		return NULL;
+	if (!obj_buf || !obj_buf_sz)
+		return errno = EINVAL, NULL;
 
 	if (!name) {
 		snprintf(tmp_name, sizeof(tmp_name), "%lx-%lx",
@@ -2476,7 +2479,7 @@ struct bpf_object *bpf_object__open_buffer(void *obj_buf,
 	pr_debug("loading object '%s' from buffer\n",
 		 name);
 
-	return __bpf_object__open(name, obj_buf, obj_buf_sz, true);
+	return libbpf_ptr(__bpf_object__open(name, obj_buf, obj_buf_sz, true));
 }
 
 int bpf_object__unload(struct bpf_object *obj)
@@ -2484,7 +2487,7 @@ int bpf_object__unload(struct bpf_object *obj)
 	size_t i;
 
 	if (!obj)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 
 	for (i = 0; i < obj->nr_maps; i++)
 		zclose(obj->maps[i].fd);
@@ -2500,11 +2503,11 @@ int bpf_object__load(struct bpf_object *obj)
 	int err;
 
 	if (!obj)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 
 	if (obj->loaded) {
 		pr_warning("object should not be loaded twice\n");
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	obj->loaded = true;
@@ -2517,7 +2520,7 @@ int bpf_object__load(struct bpf_object *obj)
 out:
 	bpf_object__unload(obj);
 	pr_warning("failed to load object '%s'\n", obj->path);
-	return err;
+	return libbpf_err(err);
 }
 
 static int check_path(const char *path)
@@ -2558,24 +2561,24 @@ int bpf_program__pin_instance(struct bpf_program *prog, const char *path,
 
 	err = check_path(path);
 	if (err)
-		return err;
+		return libbpf_err(err);
 
 	if (prog == NULL) {
 		pr_warning("invalid program pointer\n");
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	if (instance < 0 || instance >= prog->instances.nr) {
 		pr_warning("invalid prog instance %d of prog %s (max %d)\n",
 			   instance, prog->section_name, prog->instances.nr);
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	if (bpf_obj_pin(prog->instances.fds[instance], path)) {
 		err = -errno;
 		cp = libbpf_strerror_r(err, errmsg, sizeof(errmsg));
 		pr_warning("failed to pin program: %s\n", cp);
-		return err;
+		return libbpf_err(err);
 	}
 	pr_debug("pinned program '%s'\n", path);
 
@@ -2603,22 +2606,22 @@ int bpf_program__pin(struct bpf_program *prog, const char *path)
 
 	err = check_path(path);
 	if (err)
-		return err;
+		return libbpf_err(err);
 
 	if (prog == NULL) {
 		pr_warning("invalid program pointer\n");
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	if (prog->instances.nr <= 0) {
 		pr_warning("no instances of prog %s to pin\n",
 			   prog->section_name);
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	err = make_dir(path);
 	if (err)
-		return err;
+		return libbpf_err(err);
 
 	for (i = 0; i < prog->instances.nr; i++) {
 		char buf[PATH_MAX];
@@ -2626,13 +2629,13 @@ int bpf_program__pin(struct bpf_program *prog, const char *path)
 
 		len = snprintf(buf, PATH_MAX, "%s/%d", path, i);
 		if (len < 0)
-			return -EINVAL;
+			return libbpf_err(-EINVAL);
 		else if (len >= PATH_MAX)
-			return -ENAMETOOLONG;
+			return libbpf_err(-ENAMETOOLONG);
 
 		err = bpf_program__pin_instance(prog, buf, i);
 		if (err)
-			return err;
+			return libbpf_err(err);
 	}
 
 	return 0;
@@ -2645,17 +2648,18 @@ int bpf_map__pin(struct bpf_map *map, const char *path)
 
 	err = check_path(path);
 	if (err)
-		return err;
+		return libbpf_err(err);
 
 	if (map == NULL) {
 		pr_warning("invalid map pointer\n");
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	if (bpf_obj_pin(map->fd, path)) {
-		cp = libbpf_strerror_r(errno, errmsg, sizeof(errmsg));
+		err = -errno;
+		cp = libbpf_strerror_r(err, errmsg, sizeof(errmsg));
 		pr_warning("failed to pin map: %s\n", cp);
-		return -errno;
+		return libbpf_err(err);
 	}
 
 	pr_debug("pinned map '%s'\n", path);
@@ -2669,16 +2673,16 @@ int bpf_object__pin(struct bpf_object *obj, const char *path)
 	int err;
 
 	if (!obj)
-		return -ENOENT;
+		return libbpf_err(-ENOENT);
 
 	if (!obj->loaded) {
 		pr_warning("object not yet loaded; load it first\n");
-		return -ENOENT;
+		return libbpf_err(-ENOENT);
 	}
 
 	err = make_dir(path);
 	if (err)
-		return err;
+		return libbpf_err(err);
 
 	bpf_map__for_each(map, obj) {
 		char buf[PATH_MAX];
@@ -2687,13 +2691,13 @@ int bpf_object__pin(struct bpf_object *obj, const char *path)
 		len = snprintf(buf, PATH_MAX, "%s/%s", path,
 			       bpf_map__name(map));
 		if (len < 0)
-			return -EINVAL;
+			return libbpf_err(-EINVAL);
 		else if (len >= PATH_MAX)
-			return -ENAMETOOLONG;
+			return libbpf_err(-ENAMETOOLONG);
 
 		err = bpf_map__pin(map, buf);
 		if (err)
-			return err;
+			return libbpf_err(err);
 	}
 
 	bpf_object__for_each_program(prog, obj) {
@@ -2703,13 +2707,13 @@ int bpf_object__pin(struct bpf_object *obj, const char *path)
 		len = snprintf(buf, PATH_MAX, "%s/%s", path,
 			       prog->section_name);
 		if (len < 0)
-			return -EINVAL;
+			return libbpf_err(-EINVAL);
 		else if (len >= PATH_MAX)
-			return -ENAMETOOLONG;
+			return libbpf_err(-ENAMETOOLONG);
 
 		err = bpf_program__pin(prog, buf);
 		if (err)
-			return err;
+			return libbpf_err(err);
 	}
 
 	return 0;
@@ -2775,7 +2779,7 @@ bpf_object__next(struct bpf_object *prev)
 
 const char *bpf_object__name(struct bpf_object *obj)
 {
-	return obj ? obj->path : ERR_PTR(-EINVAL);
+	return obj ? obj->path : libbpf_err_ptr(-EINVAL);
 }
 
 unsigned int bpf_object__kversion(struct bpf_object *obj)
@@ -2801,7 +2805,7 @@ int bpf_object__set_priv(struct bpf_object *obj, void *priv,
 
 void *bpf_object__priv(struct bpf_object *obj)
 {
-	return obj ? obj->priv : ERR_PTR(-EINVAL);
+	return obj ? obj->priv : libbpf_err_ptr(-EINVAL);
 }
 
 static struct bpf_program *
@@ -2817,7 +2821,7 @@ __bpf_program__next(struct bpf_program *prev, struct bpf_object *obj)
 
 	if (prev->obj != obj) {
 		pr_warning("error: program handler doesn't match object\n");
-		return NULL;
+		return errno = EINVAL, NULL;
 	}
 
 	idx = (prev - obj->programs) + 1;
@@ -2851,7 +2855,7 @@ int bpf_program__set_priv(struct bpf_program *prog, void *priv,
 
 void *bpf_program__priv(struct bpf_program *prog)
 {
-	return prog ? prog->priv : ERR_PTR(-EINVAL);
+	return prog ? prog->priv : libbpf_err_ptr(-EINVAL);
 }
 
 void bpf_program__set_ifindex(struct bpf_program *prog, __u32 ifindex)
@@ -2868,7 +2872,7 @@ const char *bpf_program__title(struct bpf_program *prog, bool needs_copy)
 		title = strdup(title);
 		if (!title) {
 			pr_warning("failed to strdup program title\n");
-			return ERR_PTR(-ENOMEM);
+			return libbpf_err_ptr(-ENOMEM);
 		}
 	}
 
@@ -2886,17 +2890,17 @@ int bpf_program__set_prep(struct bpf_program *prog, int nr_instances,
 	int *instances_fds;
 
 	if (nr_instances <= 0 || !prep)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 
 	if (prog->instances.nr > 0 || prog->instances.fds) {
 		pr_warning("Can't set pre-processor after loading\n");
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	instances_fds = malloc(sizeof(int) * nr_instances);
 	if (!instances_fds) {
 		pr_warning("alloc memory failed for fds\n");
-		return -ENOMEM;
+		return libbpf_err(-ENOMEM);
 	}
 
 	/* fill all fd with -1 */
@@ -2913,19 +2917,19 @@ int bpf_program__nth_fd(struct bpf_program *prog, int n)
 	int fd;
 
 	if (!prog)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 
 	if (n >= prog->instances.nr || n < 0) {
 		pr_warning("Can't get the %dth fd from program %s: only %d instances\n",
 			   n, prog->section_name, prog->instances.nr);
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	fd = prog->instances.fds[n];
 	if (fd < 0) {
 		pr_warning("%dth instance of program '%s' is invalid\n",
 			   n, prog->section_name);
-		return -ENOENT;
+		return libbpf_err(-ENOENT);
 	}
 
 	return fd;
@@ -2946,7 +2950,7 @@ static bool bpf_program__is_type(struct bpf_program *prog,
 int bpf_program__set_##NAME(struct bpf_program *prog)	\
 {							\
 	if (!prog)					\
-		return -EINVAL;				\
+		return libbpf_err(-EINVAL);		\
 	bpf_program__set_type(prog, TYPE);		\
 	return 0;					\
 }							\
@@ -3073,7 +3077,7 @@ int libbpf_prog_type_by_name(const char *name, enum bpf_prog_type *prog_type,
 	int i;
 
 	if (!name)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 
 	for (i = 0; i < ARRAY_SIZE(section_names); i++) {
 		if (strncmp(name, section_names[i].sec, section_names[i].len))
@@ -3082,7 +3086,7 @@ int libbpf_prog_type_by_name(const char *name, enum bpf_prog_type *prog_type,
 		*expected_attach_type = section_names[i].expected_attach_type;
 		return 0;
 	}
-	return -EINVAL;
+	return libbpf_err(-ESRCH);
 }
 
 int libbpf_attach_type_by_name(const char *name,
@@ -3091,17 +3095,17 @@ int libbpf_attach_type_by_name(const char *name,
 	int i;
 
 	if (!name)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 
 	for (i = 0; i < ARRAY_SIZE(section_names); i++) {
 		if (strncmp(name, section_names[i].sec, section_names[i].len))
 			continue;
 		if (!section_names[i].is_attachable)
-			return -EINVAL;
+			return libbpf_err(-EINVAL);
 		*attach_type = section_names[i].attach_type;
 		return 0;
 	}
-	return -EINVAL;
+	return libbpf_err(-EINVAL);
 }
 
 static int
@@ -3115,12 +3119,12 @@ bpf_program__identify_section(struct bpf_program *prog,
 
 int bpf_map__fd(struct bpf_map *map)
 {
-	return map ? map->fd : -EINVAL;
+	return map ? map->fd : libbpf_err(-EINVAL);
 }
 
 const struct bpf_map_def *bpf_map__def(struct bpf_map *map)
 {
-	return map ? &map->def : ERR_PTR(-EINVAL);
+	return map ? &map->def : libbpf_err_ptr(-EINVAL);
 }
 
 const char *bpf_map__name(struct bpf_map *map)
@@ -3155,7 +3159,7 @@ int bpf_map__set_priv(struct bpf_map *map, void *priv,
 		     bpf_map_clear_priv_t clear_priv)
 {
 	if (!map)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 
 	if (map->priv) {
 		if (map->clear_priv)
@@ -3169,7 +3173,7 @@ int bpf_map__set_priv(struct bpf_map *map, void *priv,
 
 void *bpf_map__priv(struct bpf_map *map)
 {
-	return map ? map->priv : ERR_PTR(-EINVAL);
+	return map ? map->priv : libbpf_err_ptr(-EINVAL);
 }
 
 bool bpf_map__is_offload_neutral(struct bpf_map *map)
@@ -3191,11 +3195,11 @@ int bpf_map__set_inner_map_fd(struct bpf_map *map, int fd)
 {
 	if (!bpf_map_type__is_map_in_map(map->def.type)) {
 		pr_warning("error: unsupported map type\n");
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 	if (map->inner_map_fd != -1) {
 		pr_warning("error: inner_map_fd already specified\n");
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 	map->inner_map_fd = fd;
 	return 0;
@@ -3208,7 +3212,7 @@ bpf_map__next(struct bpf_map *prev, struct bpf_object *obj)
 	struct bpf_map *s, *e;
 
 	if (!obj || !obj->maps)
-		return NULL;
+		return errno = EINVAL, NULL;
 
 	s = obj->maps;
 	e = obj->maps + obj->nr_maps;
@@ -3219,7 +3223,7 @@ bpf_map__next(struct bpf_map *prev, struct bpf_object *obj)
 	if ((prev < s) || (prev >= e)) {
 		pr_warning("error in %s: map handler doesn't belong to object\n",
 			   __func__);
-		return NULL;
+		return errno = EINVAL, NULL;
 	}
 
 	idx = (prev - obj->maps) + 1;
@@ -3237,7 +3241,7 @@ bpf_object__find_map_by_name(struct bpf_object *obj, const char *name)
 		if (pos->name && !strcmp(pos->name, name))
 			return pos;
 	}
-	return NULL;
+	return errno = ENOENT, NULL;
 }
 
 struct bpf_map *
@@ -3249,14 +3253,23 @@ bpf_object__find_map_by_offset(struct bpf_object *obj, size_t offset)
 		if (obj->maps[i].offset == offset)
 			return &obj->maps[i];
 	}
-	return ERR_PTR(-ENOENT);
+	return libbpf_err_ptr(-ENOENT);
 }
 
 long libbpf_get_error(const void *ptr)
 {
+	if (!IS_ERR_OR_NULL(ptr))
+		return 0;
+
 	if (IS_ERR(ptr))
-		return PTR_ERR(ptr);
-	return 0;
+		errno = -PTR_ERR(ptr);
+
+	/* If ptr == NULL, then errno should be already set by the failing
+	 * API, because libbpf never returns NULL on success and it now always
+	 * sets errno on error. So no extra errno handling for ptr == NULL
+	 * case.
+	 */
+	return -errno;
 }
 
 int bpf_prog_load(const char *file, enum bpf_prog_type type,
@@ -3284,16 +3297,17 @@ int bpf_prog_load_xattr(const struct bpf_prog_load_attr *attr,
 	int err;
 
 	if (!attr)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	if (!attr->file)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 
 	open_attr.file = attr->file;
 	open_attr.prog_type = attr->prog_type;
 
 	obj = bpf_object__open_xattr(&open_attr);
-	if (IS_ERR_OR_NULL(obj))
-		return -ENOENT;
+	err = libbpf_get_error(obj);
+	if (err)
+		return libbpf_err(-ENOENT);
 
 	bpf_object__for_each_program(prog, obj) {
 		/*
@@ -3310,7 +3324,7 @@ int bpf_prog_load_xattr(const struct bpf_prog_load_attr *attr,
 				pr_warning("failed to guess program type based on section name %s\n",
 					   prog->section_name);
 				bpf_object__close(obj);
-				return -EINVAL;
+				return libbpf_err(-EINVAL);
 			}
 		}
 
@@ -3332,13 +3346,13 @@ int bpf_prog_load_xattr(const struct bpf_prog_load_attr *attr,
 	if (!first_prog) {
 		pr_warning("object file doesn't contain bpf program\n");
 		bpf_object__close(obj);
-		return -ENOENT;
+		return libbpf_err(-ENOENT);
 	}
 
 	err = bpf_object__load(obj);
 	if (err) {
 		bpf_object__close(obj);
-		return -EINVAL;
+		return libbpf_err(err);
 	}
 
 	*pobj = obj;
@@ -3403,7 +3417,7 @@ bpf_perf_event_read_simple(void *mem, unsigned long size,
 	__sync_synchronize(); /* smp_mb() */
 	header->data_tail = data_tail;
 
-	return ret;
+	return libbpf_err(ret);
 }
 
 int parse_cpu_mask_str(const char *s, bool **mask, int *mask_sz)
@@ -3496,7 +3510,7 @@ int libbpf_num_possible_cpus(void)
 
 	err = parse_cpu_mask_file(fcpu, &mask, &n);
 	if (err)
-		return err;
+		return libbpf_err(err);
 
 	tmp_cpus = 0;
 	for (i = 0; i < n; i++) {

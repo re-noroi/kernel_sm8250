@@ -7,6 +7,7 @@
 #include <strings.h>
 #include <unistd.h>
 #include <errno.h>
+#include <limits.h>
 #include <linux/err.h>
 #include <linux/btf.h>
 #include "btf.h"
@@ -275,7 +276,7 @@ const struct btf_type *btf__type_by_id(const struct btf *btf, __u32 type_id)
 	if (type_id < btf->start_id)
 		return btf__type_by_id(btf->base_btf, type_id);
 	if (type_id > btf__get_nr_types(btf))
-		return NULL;
+		return errno = EINVAL, NULL;
 
 	/* The pointer table reserves slot zero for void. */
 	return btf->types[type_id - btf->start_id + 1];
@@ -325,12 +326,12 @@ __s64 btf__resolve_size(const struct btf *btf, __u32 type_id)
 		case BTF_KIND_ARRAY:
 			array = (const struct btf_array *)(t + 1);
 			if (nelems && array->nelems > UINT32_MAX / nelems)
-				return -E2BIG;
+				return libbpf_err(-E2BIG);
 			nelems *= array->nelems;
 			type_id = array->type;
 			break;
 		default:
-			return -EINVAL;
+			return libbpf_err(-EINVAL);
 		}
 
 		t = btf__type_by_id(btf, type_id);
@@ -338,9 +339,9 @@ __s64 btf__resolve_size(const struct btf *btf, __u32 type_id)
 
 done:
 	if (size < 0)
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	if (nelems && size > UINT32_MAX / nelems)
-		return -E2BIG;
+		return libbpf_err(-E2BIG);
 
 	return nelems * size;
 }
@@ -361,7 +362,7 @@ int btf__resolve_type(const struct btf *btf, __u32 type_id)
 	}
 
 	if (depth == MAX_RESOLVE_DEPTH || btf_type_is_void_or_null(t))
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 
 	return type_id;
 }
@@ -381,7 +382,7 @@ __s32 btf__find_by_name(const struct btf *btf, const char *type_name)
 			return i;
 	}
 
-	return -ENOENT;
+	return libbpf_err(-ENOENT);
 }
 
 void btf__free(struct btf *btf)
@@ -444,7 +445,7 @@ done:
 
 struct btf *btf__new(__u8 *data, __u32 size)
 {
-	return btf_new(data, size, NULL);
+	return libbpf_ptr(btf_new(data, size, NULL));
 }
 
 static int compare_vsi_off(const void *_a, const void *_b)
@@ -534,7 +535,7 @@ int btf__finalize_data(struct bpf_object *obj, struct btf *btf)
 		}
 	}
 
-	return err;
+	return libbpf_err(err);
 }
 
 int btf__load(struct btf *btf)
@@ -544,7 +545,7 @@ int btf__load(struct btf *btf)
 	int err = 0;
 
 	if (btf->fd >= 0)
-		return -EEXIST;
+		return libbpf_err(-EEXIST);
 
 retry_load:
 	if (log_buf_size) {
@@ -559,8 +560,9 @@ retry_load:
 	btf->fd = bpf_load_btf(btf->data, btf->data_size,
 			       log_buf, log_buf_size, false);
 
-	if (btf->fd == -1) {
-		if (!log_buf || errno == ENOSPC) {
+	if (btf->fd < 0) {
+		btf->fd = -1;
+		if (!log_buf || (errno == ENOSPC && log_buf_size <= UINT_MAX / 2)) {
 			log_buf_size = max((__u32)BPF_LOG_BUF_SIZE,
 					   log_buf_size << 1);
 			free(log_buf);
@@ -575,7 +577,7 @@ retry_load:
 	}
 done:
 	free(log_buf);
-	return err;
+	return libbpf_err(err);
 }
 
 int btf__fd(const struct btf *btf)
@@ -608,7 +610,7 @@ const char *btf__name_by_offset(const struct btf *btf, __u32 offset)
 	if (offset - btf->start_str_off < btf->hdr->str_len)
 		return &btf->strings[offset - btf->start_str_off];
 	else
-		return NULL;
+		return errno = EINVAL, NULL;
 }
 
 struct btf *btf_get_from_fd(int btf_fd, struct btf *base_btf)
@@ -668,17 +670,19 @@ exit_free:
 int btf__get_from_id(__u32 id, struct btf **btf)
 {
 	struct btf *res;
-	int btf_fd;
+	int err, btf_fd;
 
 	*btf = NULL;
 	btf_fd = bpf_btf_get_fd_by_id(id);
 	if (btf_fd < 0)
-		return -errno;
+		return libbpf_err(-errno);
 
 	res = btf_get_from_fd(btf_fd, NULL);
+	err = libbpf_get_error(res);
+
 	close(btf_fd);
-	if (IS_ERR(res))
-		return PTR_ERR(res);
+	if (err)
+		return libbpf_err(err);
 
 	*btf = res;
 	return 0;
@@ -699,28 +703,28 @@ int btf__get_map_kv_tids(const struct btf *btf, const char *map_name,
 	    max_name) {
 		pr_warning("map:%s length of '____btf_map_%s' is too long\n",
 			   map_name, map_name);
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	container_id = btf__find_by_name(btf, container_name);
 	if (container_id < 0) {
 		pr_debug("map:%s container_name:%s cannot be found in BTF. Missing BPF_ANNOTATE_KV_PAIR?\n",
 			 map_name, container_name);
-		return container_id;
+		return libbpf_err(container_id);
 	}
 
 	container_type = btf__type_by_id(btf, container_id);
 	if (!container_type) {
 		pr_warning("map:%s cannot find BTF type for container_id:%u\n",
 			   map_name, container_id);
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	if (BTF_INFO_KIND(container_type->info) != BTF_KIND_STRUCT ||
 	    BTF_INFO_VLEN(container_type->info) < 2) {
 		pr_warning("map:%s container_name:%s is an invalid container struct\n",
 			   map_name, container_name);
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	key = (struct btf_member *)(container_type + 1);
@@ -729,25 +733,25 @@ int btf__get_map_kv_tids(const struct btf *btf, const char *map_name,
 	key_size = btf__resolve_size(btf, key->type);
 	if (key_size < 0) {
 		pr_warning("map:%s invalid BTF key_type_size\n", map_name);
-		return key_size;
+		return libbpf_err(key_size);
 	}
 
 	if (expected_key_size != key_size) {
 		pr_warning("map:%s btf_key_type_size:%u != map_def_key_size:%u\n",
 			   map_name, (__u32)key_size, expected_key_size);
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	value_size = btf__resolve_size(btf, value->type);
 	if (value_size < 0) {
 		pr_warning("map:%s invalid BTF value_type_size\n", map_name);
-		return value_size;
+		return libbpf_err(value_size);
 	}
 
 	if (expected_value_size != value_size) {
 		pr_warning("map:%s btf_value_type_size:%u != map_def_value_size:%u\n",
 			   map_name, (__u32)value_size, expected_value_size);
-		return -EINVAL;
+		return libbpf_err(-EINVAL);
 	}
 
 	*key_type_id = key->type;
@@ -927,7 +931,7 @@ struct btf_ext *btf_ext__new(const __u8 *data, __u32 size)
 
 	btf_ext = calloc(1, sizeof(struct btf_ext));
 	if (!btf_ext)
-		return ERR_PTR(-ENOMEM);
+		return libbpf_err_ptr(-ENOMEM);
 
 	btf_ext->data_size = size;
 	btf_ext->data = malloc(size);
@@ -952,7 +956,7 @@ struct btf_ext *btf_ext__new(const __u8 *data, __u32 size)
 done:
 	if (err) {
 		btf_ext__free(btf_ext);
-		return ERR_PTR(err);
+		return libbpf_err_ptr(err);
 	}
 
 	return btf_ext;
@@ -991,7 +995,7 @@ static int btf_ext_reloc_info(const struct btf *btf,
 		existing_len = (*cnt) * record_size;
 		data = realloc(*info, existing_len + records_len);
 		if (!data)
-			return -ENOMEM;
+			return libbpf_err(-ENOMEM);
 
 		memcpy(data + existing_len, sinfo->data, records_len);
 		/* adjust insn_off only, the rest data will be passed
@@ -1009,7 +1013,7 @@ static int btf_ext_reloc_info(const struct btf *btf,
 		return 0;
 	}
 
-	return -ENOENT;
+	return libbpf_err(-ENOENT);
 }
 
 int btf_ext__reloc_func_info(const struct btf *btf,
