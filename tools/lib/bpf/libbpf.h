@@ -28,6 +28,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <sys/types.h>  // for size_t
+#include "libbpf_legacy.h"
 #include "libbpf_common.h"
 #include <linux/bpf.h>
 
