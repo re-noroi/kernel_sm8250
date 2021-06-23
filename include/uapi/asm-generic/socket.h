@@ -110,4 +110,6 @@
 #define SO_TXTIME		61
 #define SCM_TXTIME		SO_TXTIME
 
+#define SO_NETNS_COOKIE		71
+
 #endif /* __ASM_GENERIC_SOCKET_H */
