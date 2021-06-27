@@ -1364,7 +1364,7 @@ static void smap_report_sk_error(struct smap_psock *psock, int err)
 	struct sock *sk = psock->sock;
 
 	sk->sk_err = err;
-	sk->sk_error_report(sk);
+	sk_error_report(sk);
 }
 
 static void smap_read_sock_strparser(struct strparser *strp,
