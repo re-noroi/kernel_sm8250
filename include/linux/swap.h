@@ -10,6 +10,8 @@
 #include <linux/sched.h>
 #include <linux/node.h>
 #include <linux/fs.h>
+#include <linux/completion.h>
+#include <linux/percpu-refcount.h>
 #include <linux/atomic.h>
 #include <linux/page-flags.h>
 #include <asm/page.h>
@@ -181,7 +183,6 @@ enum {
 #ifdef CONFIG_OPLUS_NANDSWAP
 	SWP_NANDSWAP	= (1 << 12),	/* mark the device used for nandswap */
 #endif
-	SWP_VALID	= (1 << 13),	/* swap is valid to be operated on? */
 	SWP_SCANNING	= (1 << 14),	/* refcount in scan_swap_map */
 };
 
@@ -284,6 +285,8 @@ struct swap_info_struct {
 	struct swap_cluster_list discard_clusters; /* discard clusters list */
 	unsigned int write_pending;
 	unsigned int max_writes;
+	struct percpu_ref users;	/* indicate and keep swap device valid. */
+	struct completion comp;		/* seldom referenced */
 	struct plist_node avail_lists[0]; /*
 					   * entries in swap_avail_heads, one
 					   * entry per node.
@@ -509,7 +512,7 @@ extern struct swap_info_struct *get_swap_device(swp_entry_t entry);
 
 static inline void put_swap_device(struct swap_info_struct *si)
 {
-	rcu_read_unlock();
+	percpu_ref_put(&si->users);
 }
 
 #else /* CONFIG_SWAP */
