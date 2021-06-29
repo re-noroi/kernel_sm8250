@@ -6755,9 +6755,11 @@ void mem_cgroup_migrate(struct page *oldpage, struct page *newpage)
 	compound = PageTransHuge(newpage);
 	nr_pages = compound ? hpage_nr_pages(newpage) : 1;
 
-	page_counter_charge(&memcg->memory, nr_pages);
-	if (do_memsw_account())
-		page_counter_charge(&memcg->memsw, nr_pages);
+	if (!mem_cgroup_is_root(memcg)) {
+		page_counter_charge(&memcg->memory, nr_pages);
+		if (do_memsw_account())
+			page_counter_charge(&memcg->memsw, nr_pages);
+	}
 
 	css_get(&memcg->css);
 	commit_charge(newpage, memcg);
