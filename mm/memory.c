@@ -2955,7 +2955,7 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 	struct vm_area_struct *vma = vmf->vma;
 	struct page *page = NULL, *swapcache;
 	swp_entry_t entry;
-	struct swap_info_struct *si;
+	struct swap_info_struct *si = NULL;
 	bool skip_swapcache = false;
 	pte_t pte;
 	int exclusive = 0;
@@ -2998,6 +2998,11 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 	}
 
 
+	/* Prevent swapoff from happening to us. */
+	si = get_swap_device(entry);
+	if (unlikely(!si))
+		goto out;
+
 	delayacct_set_flag(DELAYACCT_PF_SWAPIN);
 
 	/*
@@ -3008,7 +3013,6 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 	 * race described, the victim process will find a swap_count > 1
 	 * and can then take the readahead path instead of SWP_SYNCHRONOUS_IO.
 	 */
-	si = swp_swap_info(entry);
 	if (si->flags & SWP_SYNCHRONOUS_IO && __swap_count(entry) == 1)
 		skip_swapcache = true;
 
@@ -3193,6 +3197,8 @@ out:
 		swapcache_clear(entry);
 		wake_up(&swapcache_wq);
 	}
+	if (si)
+		put_swap_device(si);
 	return ret;
 out_nomap:
 	pte_unmap_unlock(vmf->pte, vmf->ptl);
@@ -3209,6 +3215,8 @@ out_release:
 		swapcache_clear(entry);
 		wake_up(&swapcache_wq);
 	}
+	if (si)
+		put_swap_device(si);
 	return ret;
 }
 
