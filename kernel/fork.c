@@ -2103,6 +2103,16 @@ static __latent_entropy struct task_struct *copy_process(
 	p->sequential_io_avg	= 0;
 #endif
 
+#ifdef CONFIG_BPF_SYSCALL
+#if defined(CONFIG_ARM64) && defined(CONFIG_ANDROID_SIMPLE_LMK)
+	/* The BPF context must fit in the padding before thread. */
+	BUILD_BUG_ON(offsetof(struct task_struct, thread) !=
+		     ALIGN(offsetof(struct task_struct, bpf_ctx),
+			   __alignof__(struct thread_struct)));
+#endif
+	p->bpf_ctx = NULL;
+#endif
+
 	/* Perform scheduler related setup. Assign this task to a CPU. */
 	retval = sched_fork(clone_flags, p);
 	if (retval)

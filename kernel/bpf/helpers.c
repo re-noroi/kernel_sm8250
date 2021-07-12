@@ -381,8 +381,11 @@ BPF_CALL_2(bpf_get_local_storage, struct bpf_map *, map, u64, flags)
 	 */
 	enum bpf_cgroup_storage_type stype = cgroup_storage_type(map);
 	struct bpf_cgroup_storage *storage;
+	struct bpf_cg_run_ctx *ctx;
 
-	storage = this_cpu_read(bpf_cgroup_storage[stype]);
+	/* get current cgroup storage from BPF run context */
+	ctx = container_of(current->bpf_ctx, struct bpf_cg_run_ctx, run_ctx);
+	storage = ctx->prog_item->cgroup_storage[stype];
 
 	return (unsigned long)&READ_ONCE(storage->buf)->data[0];
 }
