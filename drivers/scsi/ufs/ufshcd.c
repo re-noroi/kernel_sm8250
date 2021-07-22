@@ -4784,12 +4784,21 @@ int ufshcd_read_desc_param(struct ufs_hba *hba,
 		goto out;
 	}
 
-	/* Check wherher we will not copy more data, than available */
-	if (is_kmalloc && param_size > buff_len)
-		param_size = buff_len;
-
-	if (is_kmalloc)
+	if (is_kmalloc) {
+		/* The response may be shorter than the cached length. */
+		if (param_offset >= buff_len) {
+			ret = -EINVAL;
+			goto out;
+		}
+		if (param_size > buff_len - param_offset) {
+			if (desc_id != QUERY_DESC_IDN_STRING) {
+				ret = -EINVAL;
+				goto out;
+			}
+			param_size = buff_len - param_offset;
+		}
 		memcpy(param_read_buf, &desc_buf[param_offset], param_size);
+	}
 out:
 	if (is_kmalloc)
 		kfree(desc_buf);
