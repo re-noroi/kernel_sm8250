@@ -667,25 +667,19 @@ exit_free:
 	return btf;
 }
 
-int btf__get_from_id(__u32 id, struct btf **btf)
+struct btf *btf__load_from_kernel_by_id(__u32 id)
 {
-	struct btf *res;
-	int err, btf_fd;
+	struct btf *btf;
+	int btf_fd;
 
-	*btf = NULL;
 	btf_fd = bpf_btf_get_fd_by_id(id);
 	if (btf_fd < 0)
-		return libbpf_err(-errno);
+		return libbpf_err_ptr(-errno);
 
-	res = btf_get_from_fd(btf_fd, NULL);
-	err = libbpf_get_error(res);
-
+	btf = btf_get_from_fd(btf_fd, NULL);
 	close(btf_fd);
-	if (err)
-		return libbpf_err(err);
 
-	*btf = res;
-	return 0;
+	return libbpf_ptr(btf);
 }
 
 int btf__get_map_kv_tids(const struct btf *btf, const char *map_name,

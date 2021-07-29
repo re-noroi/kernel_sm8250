@@ -45,6 +45,7 @@
 #include <sys/stat.h>
 
 #include <bpf.h>
+#include <libbpf.h>
 
 #include "btf.h"
 #include "json_writer.h"
@@ -619,9 +620,9 @@ static int do_dump(int argc, char **argv)
 	prev_key = NULL;
 
 	if (info.btf_id) {
-		err = btf__get_from_id(info.btf_id, &btf);
-		if (err || !btf) {
-			err = err ?: -ESRCH;
+		btf = btf__load_from_kernel_by_id(info.btf_id);
+		err = libbpf_get_error(btf);
+		if (err) {
 			p_err("failed to get btf");
 			goto exit_free;
 		}
@@ -798,7 +799,8 @@ static int do_lookup(int argc, char **argv)
 
 	/* here means bpf_map_lookup_elem() succeeded */
 	if (info.btf_id) {
-		err = btf__get_from_id(info.btf_id, &btf);
+		btf = btf__load_from_kernel_by_id(info.btf_id);
+		err = libbpf_get_error(btf);
 		if (err) {
 			p_err("failed to get btf");
 			goto exit_free;
