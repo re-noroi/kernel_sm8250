@@ -53,7 +53,7 @@ struct btf_ext_header {
 void btf__free(struct btf *btf);
 struct btf *btf__new(__u8 *data, __u32 size);
 int btf__finalize_data(struct bpf_object *obj, struct btf *btf);
-int btf__load(struct btf *btf);
+int btf__load_into_kernel(struct btf *btf);
 __s32 btf__find_by_name(const struct btf *btf, const char *type_name);
 __u32 btf__get_nr_types(const struct btf *btf);
 const struct btf_type *btf__type_by_id(const struct btf *btf, __u32 id);
