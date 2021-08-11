@@ -22,13 +22,21 @@ bool __weak probe_kernel_read_allowed(const void *unsafe_src, size_t size)
 
 long probe_kernel_read(void *dst, const void *src, size_t size)
 {
+	unsigned long align = 0;
+
+	if (!IS_ENABLED(CONFIG_HAVE_EFFICIENT_UNALIGNED_ACCESS))
+		align = (unsigned long)dst | (unsigned long)src;
+
 	if (!probe_kernel_read_allowed(src, size))
 		return -ERANGE;
 
 	pagefault_disable();
-	probe_kernel_read_loop(dst, src, size, u64, Efault);
-	probe_kernel_read_loop(dst, src, size, u32, Efault);
-	probe_kernel_read_loop(dst, src, size, u16, Efault);
+	if (!(align & 7))
+		probe_kernel_read_loop(dst, src, size, u64, Efault);
+	if (!(align & 3))
+		probe_kernel_read_loop(dst, src, size, u32, Efault);
+	if (!(align & 1))
+		probe_kernel_read_loop(dst, src, size, u16, Efault);
 	probe_kernel_read_loop(dst, src, size, u8, Efault);
 	pagefault_enable();
 	return 0;
@@ -48,10 +56,18 @@ EXPORT_SYMBOL_GPL(probe_kernel_read);
 
 long probe_kernel_write(void *dst, const void *src, size_t size)
 {
+	unsigned long align = 0;
+
+	if (!IS_ENABLED(CONFIG_HAVE_EFFICIENT_UNALIGNED_ACCESS))
+		align = (unsigned long)dst | (unsigned long)src;
+
 	pagefault_disable();
-	probe_kernel_write_loop(dst, src, size, u64, Efault);
-	probe_kernel_write_loop(dst, src, size, u32, Efault);
-	probe_kernel_write_loop(dst, src, size, u16, Efault);
+	if (!(align & 7))
+		probe_kernel_write_loop(dst, src, size, u64, Efault);
+	if (!(align & 3))
+		probe_kernel_write_loop(dst, src, size, u32, Efault);
+	if (!(align & 1))
+		probe_kernel_write_loop(dst, src, size, u16, Efault);
 	probe_kernel_write_loop(dst, src, size, u8, Efault);
 	pagefault_enable();
 	return 0;
