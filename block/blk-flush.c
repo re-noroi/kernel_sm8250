@@ -341,7 +341,7 @@ static bool blk_kick_flush(struct request_queue *q, struct blk_flush_queue *fq,
 	 */
 	fq->flush_pending_idx ^= 1;
 
-	blk_rq_init(q, flush_rq);
+	__blk_rq_init(q, flush_rq);
 
 	/*
 	 * In case of none scheduler, borrow tag from the first request
@@ -371,6 +371,11 @@ static bool blk_kick_flush(struct request_queue *q, struct blk_flush_queue *fq,
 	flush_rq->rq_flags |= RQF_FLUSH_SEQ;
 	flush_rq->rq_disk = first_rq->rq_disk;
 	flush_rq->end_io = flush_end_io;
+	/* A tag iterator can still see the previous flush mapping. Publish
+	 * end_io before blk_mq_find_and_get_req() can take a reference.
+	 */
+	smp_wmb();
+	refcount_set(&flush_rq->ref, 1);
 
 	return blk_flush_queue_rq(flush_rq, false);
 }
