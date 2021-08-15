@@ -2735,7 +2735,8 @@ static int bpf_perf_link_attach(const union bpf_attr *attr, struct bpf_prog *pro
 		goto out_cleanup;
 	}
 	event = perf_file->private_data;
-	err = perf_event_set_bpf_prog(event, event_prog);
+	err = perf_event_set_bpf_prog(event, event_prog,
+				      attr->link_create.perf_event.bpf_cookie);
 	if (err) {
 		bpf_prog_put(event_prog);
 		goto out_cleanup;
@@ -3911,7 +3912,7 @@ err_put:
 	return err;
 }
 
-#define BPF_LINK_CREATE_LAST_FIELD link_create.flags
+#define BPF_LINK_CREATE_LAST_FIELD link_create.perf_event.bpf_cookie
 
 static int link_create(union bpf_attr *attr)
 {

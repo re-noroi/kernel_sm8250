@@ -735,6 +735,14 @@ struct perf_event {
 };
 
 
+/* Keep the module-visible event layout unchanged. */
+struct perf_event_allocation {
+	struct perf_event event;
+#if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_EVENT_TRACING)
+	u64 bpf_cookie;
+#endif
+};
+
 struct perf_event_groups {
 	struct rb_root	tree;
 	u64		index;
