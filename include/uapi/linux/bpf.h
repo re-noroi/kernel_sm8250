@@ -3043,6 +3043,21 @@ union bpf_attr {
  *		This helper is currently supported by cgroup programs only.
  *	Return
  *		0 on success, or a negative error in case of failure.
+ *
+ * u64 bpf_get_attach_cookie(void *ctx)
+ *	Description
+ *		Get bpf_cookie value provided (optionally) during the program
+ *		attachment. It might be different for each individual
+ *		attachment, even if BPF program itself is the same.
+ *		Expects BPF program context *ctx* as a first argument.
+ *
+ *		Supported for the following program types:
+ *			- kprobe/uprobe;
+ *			- tracepoint;
+ *			- perf_event.
+ *	Return
+ *		Value specified by user at BPF link creation/attachment time
+ *		or 0, if it was not specified.
  */
 #define __BPF_FUNC_MAPPER(FN)		\
 	FN(unspec),			\
