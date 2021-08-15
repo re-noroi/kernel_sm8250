@@ -45,7 +45,7 @@ static int bpf_test_run(struct bpf_prog *prog, void *ctx, u32 repeat,
 		/* Networking helpers share per-CPU scratch space with softirqs. */
 		local_bh_disable();
 		bpf_cgroup_storage_set(storage);
-		*retval = BPF_PROG_RUN(prog, ctx);
+		*retval = bpf_prog_run(prog, ctx);
 		local_bh_enable();
 
 		if (signal_pending(current)) {

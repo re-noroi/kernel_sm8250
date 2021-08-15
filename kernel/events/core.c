@@ -8987,7 +8987,7 @@ static void bpf_overflow_handler(struct perf_event *event,
 	prog = READ_ONCE(event->prog);
 	if (prog) {
 		perf_prepare_sample(data, event, regs);
-		ret = BPF_PROG_RUN(prog, &ctx);
+		ret = bpf_prog_run(prog, &ctx);
 	}
 	rcu_read_unlock();
 out:
