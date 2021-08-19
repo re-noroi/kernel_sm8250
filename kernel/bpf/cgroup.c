@@ -120,7 +120,7 @@ static u32 prog_list_length(struct list_head *head)
  * if parent has overridable or multi-prog, allow attaching
  */
 static bool hierarchy_allows_attach(struct cgroup *cgrp,
-				    enum bpf_attach_type type)
+				    enum cgroup_bpf_attach_type type)
 {
 	struct cgroup *p;
 
@@ -149,7 +149,7 @@ static bool hierarchy_allows_attach(struct cgroup *cgrp,
  * to programs in this cgroup
  */
 static int compute_effective_progs(struct cgroup *cgrp,
-				   enum bpf_attach_type type,
+				   enum cgroup_bpf_attach_type type,
 				   struct bpf_prog_array __rcu **array)
 {
 	struct bpf_prog_array_item *item;
@@ -193,7 +193,7 @@ static int compute_effective_progs(struct cgroup *cgrp,
 }
 
 static void activate_effective_progs(struct cgroup *cgrp,
-				     enum bpf_attach_type type,
+				     enum cgroup_bpf_attach_type type,
 				     struct bpf_prog_array __rcu *array)
 {
 	struct bpf_prog_array __rcu *old_array;
@@ -236,7 +236,7 @@ cleanup:
 }
 
 static int update_effective_progs(struct cgroup *cgrp,
-				  enum bpf_attach_type type)
+				  enum cgroup_bpf_attach_type type)
 {
 	struct cgroup_subsys_state *css;
 	int err;
@@ -290,23 +290,29 @@ int __cgroup_bpf_attach(struct cgroup *cgrp, struct bpf_prog *prog,
 			struct bpf_prog *replace_prog,
 			enum bpf_attach_type type, u32 flags)
 {
+	enum cgroup_bpf_attach_type atype;
 	u32 saved_flags = (flags & (BPF_F_ALLOW_OVERRIDE | BPF_F_ALLOW_MULTI));
-	struct list_head *progs = &cgrp->bpf.progs[type];
+	struct list_head *progs;
 	struct bpf_prog *old_prog = NULL;
 	struct bpf_cgroup_storage *storage[MAX_BPF_CGROUP_STORAGE_TYPE] = {};
 	struct bpf_cgroup_storage *old_storage[MAX_BPF_CGROUP_STORAGE_TYPE] = {};
 	struct bpf_prog_list *pl, *replace_pl = NULL;
 	int err;
 
+	atype = to_cgroup_bpf_attach_type(type);
+	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
+		return -EINVAL;
+	progs = &cgrp->bpf.progs[atype];
+
 	if (((flags & BPF_F_ALLOW_OVERRIDE) && (flags & BPF_F_ALLOW_MULTI)) ||
 	    ((flags & BPF_F_REPLACE) && !(flags & BPF_F_ALLOW_MULTI)))
 		/* invalid combination */
 		return -EINVAL;
 
-	if (!hierarchy_allows_attach(cgrp, type))
+	if (!hierarchy_allows_attach(cgrp, atype))
 		return -EPERM;
 
-	if (!list_empty(progs) && cgrp->bpf.flags[type] != saved_flags)
+	if (!list_empty(progs) && cgrp->bpf.flags[atype] != saved_flags)
 		/* Disallow attaching non-overridable on top
 		 * of existing overridable in this cgroup.
 		 * Disallow attaching multi-prog if overridable or none
@@ -350,9 +356,9 @@ int __cgroup_bpf_attach(struct cgroup *cgrp, struct bpf_prog *prog,
 
 	pl->prog = prog;
 	bpf_cgroup_storages_assign(pl->storage, storage);
-	cgrp->bpf.flags[type] = saved_flags;
+	cgrp->bpf.flags[atype] = saved_flags;
 
-	err = update_effective_progs(cgrp, type);
+	err = update_effective_progs(cgrp, atype);
 	if (err)
 		goto cleanup;
 
@@ -390,11 +396,18 @@ cleanup:
 int __cgroup_bpf_detach(struct cgroup *cgrp, struct bpf_prog *prog,
 			enum bpf_attach_type type, u32 unused_flags)
 {
-	struct list_head *progs = &cgrp->bpf.progs[type];
-	u32 flags = cgrp->bpf.flags[type];
+	enum cgroup_bpf_attach_type atype;
+	struct list_head *progs;
+	u32 flags;
 	struct bpf_prog *old_prog = NULL;
 	struct bpf_prog_list *pl;
 	int err;
+
+	atype = to_cgroup_bpf_attach_type(type);
+	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
+		return -EINVAL;
+	progs = &cgrp->bpf.progs[atype];
+	flags = cgrp->bpf.flags[atype];
 
 	if (flags & BPF_F_ALLOW_MULTI) {
 		if (!prog)
@@ -435,7 +448,7 @@ int __cgroup_bpf_detach(struct cgroup *cgrp, struct bpf_prog *prog,
 		pl->prog = NULL;
 	}
 
-	err = update_effective_progs(cgrp, type);
+	err = update_effective_progs(cgrp, atype);
 	if (err)
 		goto cleanup;
 
@@ -446,7 +459,7 @@ int __cgroup_bpf_detach(struct cgroup *cgrp, struct bpf_prog *prog,
 	kfree(pl);
 	if (list_empty(progs))
 		/* last program was detached, reset flags to zero */
-		cgrp->bpf.flags[type] = 0;
+		cgrp->bpf.flags[atype] = 0;
 
 	bpf_prog_put(old_prog);
 	static_branch_dec(&cgroup_bpf_enabled_key);
@@ -462,14 +475,20 @@ cleanup:
 int __cgroup_bpf_query(struct cgroup *cgrp, const union bpf_attr *attr,
 		       union bpf_attr __user *uattr)
 {
+	enum cgroup_bpf_attach_type atype;
 	__u32 __user *prog_ids = u64_to_user_ptr(attr->query.prog_ids);
-	enum bpf_attach_type type = attr->query.attach_type;
-	struct list_head *progs = &cgrp->bpf.progs[type];
-	u32 flags = cgrp->bpf.flags[type];
+	struct list_head *progs;
+	u32 flags;
 	int cnt, ret = 0, i;
 
+	atype = to_cgroup_bpf_attach_type(attr->query.attach_type);
+	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
+		return -EINVAL;
+	progs = &cgrp->bpf.progs[atype];
+	flags = cgrp->bpf.flags[atype];
+
 	if (attr->query.query_flags & BPF_F_QUERY_EFFECTIVE)
-		cnt = bpf_prog_array_length(cgrp->bpf.effective[type]);
+		cnt = bpf_prog_array_length(cgrp->bpf.effective[atype]);
 	else
 		cnt = prog_list_length(progs);
 
@@ -486,7 +505,7 @@ int __cgroup_bpf_query(struct cgroup *cgrp, const union bpf_attr *attr,
 	}
 
 	if (attr->query.query_flags & BPF_F_QUERY_EFFECTIVE) {
-		return bpf_prog_array_copy_to_user(cgrp->bpf.effective[type],
+		return bpf_prog_array_copy_to_user(cgrp->bpf.effective[atype],
 						   prog_ids, cnt);
 	} else {
 		struct bpf_prog_list *pl;
@@ -598,11 +617,15 @@ int __cgroup_bpf_run_filter_skb(struct sock *sk,
 				struct sk_buff *skb,
 				enum bpf_attach_type type)
 {
+	enum cgroup_bpf_attach_type atype = to_cgroup_bpf_attach_type(type);
 	int offset = skb_network_offset(skb);
 	struct sock *save_sk;
 	void *saved_data_end;
 	struct cgroup *cgrp;
 	int ret;
+
+	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
+		return -EINVAL;
 
 	if (!sk || !sk_fullsock(sk))
 		return 0;
@@ -626,12 +649,12 @@ int __cgroup_bpf_run_filter_skb(struct sock *sk,
 	/* compute pointers for the bpf prog */
 	bpf_compute_and_save_data_end(skb, &saved_data_end);
 
-	if (type == BPF_CGROUP_INET_EGRESS) {
+	if (atype == CGROUP_INET_EGRESS) {
 		ret = BPF_PROG_CGROUP_INET_EGRESS_RUN_ARRAY(
-			cgrp->bpf.effective[type], skb, __bpf_prog_run_save_cb);
+			cgrp->bpf.effective[atype], skb, __bpf_prog_run_save_cb);
 	} else {
-		ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[type], skb,
-					  __bpf_prog_run_save_cb);
+		ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[atype], skb,
+					 __bpf_prog_run_save_cb);
 		ret = (ret == 1 ? 0 : -EPERM);
 	}
 	bpf_restore_data_end(skb, saved_data_end);
@@ -661,10 +684,14 @@ EXPORT_SYMBOL(__cgroup_bpf_run_filter_skb);
 int __cgroup_bpf_run_filter_sk(struct sock *sk,
 			       enum bpf_attach_type type)
 {
+	enum cgroup_bpf_attach_type atype = to_cgroup_bpf_attach_type(type);
 	struct cgroup *cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
 	int ret;
 
-	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[type], sk, bpf_prog_run);
+	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
+		return -EINVAL;
+
+	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[atype], sk, bpf_prog_run);
 	return ret == 1 ? 0 : -EPERM;
 }
 EXPORT_SYMBOL(__cgroup_bpf_run_filter_sk);
@@ -687,6 +714,7 @@ int __cgroup_bpf_run_filter_sock_addr(struct sock *sk,
 				      enum bpf_attach_type type,
 				      void *t_ctx)
 {
+	enum cgroup_bpf_attach_type atype = to_cgroup_bpf_attach_type(type);
 	struct bpf_sock_addr_kern ctx = {
 		.sk = sk,
 		.uaddr = uaddr,
@@ -695,6 +723,9 @@ int __cgroup_bpf_run_filter_sock_addr(struct sock *sk,
 	struct sockaddr_storage unspec;
 	struct cgroup *cgrp;
 	int ret;
+
+	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
+		return -EINVAL;
 
 	/* Check socket family since not all sockets represent network
 	 * endpoint (e.g. AF_UNIX).
@@ -708,7 +739,7 @@ int __cgroup_bpf_run_filter_sock_addr(struct sock *sk,
 	}
 
 	cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
-	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[type], &ctx, bpf_prog_run);
+	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[atype], &ctx, bpf_prog_run);
 
 	return ret == 1 ? 0 : -EPERM;
 }
@@ -734,10 +765,14 @@ int __cgroup_bpf_run_filter_sock_ops(struct sock *sk,
 				     struct bpf_sock_ops_kern *sock_ops,
 				     enum bpf_attach_type type)
 {
+	enum cgroup_bpf_attach_type atype = to_cgroup_bpf_attach_type(type);
 	struct cgroup *cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
 	int ret;
 
-	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[type], sock_ops,
+	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
+		return -EINVAL;
+
+	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[atype], sock_ops,
 				 bpf_prog_run);
 	return ret == 1 ? 0 : -EPERM;
 }
@@ -746,6 +781,7 @@ EXPORT_SYMBOL(__cgroup_bpf_run_filter_sock_ops);
 int __cgroup_bpf_check_dev_permission(short dev_type, u32 major, u32 minor,
 				      short access, enum bpf_attach_type type)
 {
+	enum cgroup_bpf_attach_type atype = to_cgroup_bpf_attach_type(type);
 	struct cgroup *cgrp;
 	struct bpf_cgroup_dev_ctx ctx = {
 		.access_type = (access << 16) | dev_type,
@@ -754,9 +790,12 @@ int __cgroup_bpf_check_dev_permission(short dev_type, u32 major, u32 minor,
 	};
 	int allow = 1;
 
+	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
+		return -EINVAL;
+
 	rcu_read_lock();
 	cgrp = task_dfl_cgroup(current);
-	allow = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[type], &ctx,
+	allow = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[atype], &ctx,
 				   bpf_prog_run);
 	rcu_read_unlock();
 
@@ -855,6 +894,7 @@ int __cgroup_bpf_run_filter_sysctl(struct ctl_table_header *head,
 				   loff_t *ppos, void **new_buf,
 				   enum bpf_attach_type type)
 {
+	enum cgroup_bpf_attach_type atype = to_cgroup_bpf_attach_type(type);
 	struct bpf_sysctl_kern ctx = {
 		.head = head,
 		.table = table,
@@ -868,6 +908,9 @@ int __cgroup_bpf_run_filter_sysctl(struct ctl_table_header *head,
 	};
 	struct cgroup *cgrp;
 	int ret;
+
+	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
+		return -EINVAL;
 
 	ctx.cur_val = kmalloc_track_caller(ctx.cur_len, GFP_KERNEL);
 	if (ctx.cur_val) {
@@ -901,7 +944,7 @@ int __cgroup_bpf_run_filter_sysctl(struct ctl_table_header *head,
 
 	rcu_read_lock();
 	cgrp = task_dfl_cgroup(current);
-	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[type], &ctx, bpf_prog_run);
+	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[atype], &ctx, bpf_prog_run);
 	rcu_read_unlock();
 
 	kfree(ctx.cur_val);
@@ -919,7 +962,7 @@ EXPORT_SYMBOL(__cgroup_bpf_run_filter_sysctl);
 
 #ifdef CONFIG_NET
 static bool __cgroup_bpf_prog_array_is_empty(struct cgroup *cgrp,
-					     enum bpf_attach_type attach_type)
+					     enum cgroup_bpf_attach_type attach_type)
 {
 	struct bpf_prog_array *prog_array;
 	bool empty;
@@ -995,7 +1038,7 @@ int __cgroup_bpf_run_filter_setsockopt(struct sock *sk, int *level,
 	 * memory and locking the socket.
 	 */
 	if (!cgroup_bpf_enabled ||
-	    __cgroup_bpf_prog_array_is_empty(cgrp, BPF_CGROUP_SETSOCKOPT))
+	    __cgroup_bpf_prog_array_is_empty(cgrp, CGROUP_SETSOCKOPT))
 		return 0;
 
 	/* Allocate a bit more than the initial user buffer for
@@ -1016,7 +1059,7 @@ int __cgroup_bpf_run_filter_setsockopt(struct sock *sk, int *level,
 	}
 
 	lock_sock(sk);
-	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[BPF_CGROUP_SETSOCKOPT],
+	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[CGROUP_SETSOCKOPT],
 				 &ctx, bpf_prog_run);
 	release_sock(sk);
 
@@ -1100,7 +1143,7 @@ int __cgroup_bpf_run_filter_getsockopt(struct sock *sk, int level,
 	 * memory and locking the socket.
 	 */
 	if (!cgroup_bpf_enabled ||
-	    __cgroup_bpf_prog_array_is_empty(cgrp, BPF_CGROUP_GETSOCKOPT))
+	    __cgroup_bpf_prog_array_is_empty(cgrp, CGROUP_GETSOCKOPT))
 		return retval;
 
 	orig_optlen = max_optlen;
@@ -1137,7 +1180,7 @@ int __cgroup_bpf_run_filter_getsockopt(struct sock *sk, int level,
 	}
 
 	lock_sock(sk);
-	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[BPF_CGROUP_GETSOCKOPT],
+	ret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[CGROUP_GETSOCKOPT],
 				 &ctx, bpf_prog_run);
 	release_sock(sk);
 
