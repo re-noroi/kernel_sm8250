@@ -1435,7 +1435,7 @@ static void collapse_shmem(struct mm_struct *mm,
 			xa_unlock_irq(&mapping->i_pages);
 			/* swap in or instantiate fallocated page */
 			if (shmem_getpage(mapping->host, index, &page,
-						SGP_NOHUGE)) {
+						SGP_NOALLOC)) {
 				result = SCAN_FAIL;
 				goto tree_unlocked;
 			}

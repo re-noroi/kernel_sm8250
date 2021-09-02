@@ -1803,6 +1803,10 @@ repeat:
 		*pagep = page;
 		return 0;
 	}
+	if (sgp == SGP_NOALLOC) {
+		*pagep = NULL;
+		return -ENOENT;
+	}
 
 	/*
 	 * Fast cache lookup did not find it:
