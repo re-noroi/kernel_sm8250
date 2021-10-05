@@ -20,6 +20,10 @@
 
 #include "internal.h"
 
+#ifndef __GENKSYMS__
+#include <trace/hooks/syscall_check.h>
+#endif
+
 static inline int is_kernel_rodata(unsigned long addr)
 {
 	return addr >= (unsigned long)__start_rodata &&
@@ -363,6 +367,7 @@ unsigned long vm_mmap_pgoff(struct file *file, unsigned long addr,
 		if (populate)
 			mm_populate(ret, populate);
 	}
+	trace_android_vh_check_mmap_file(file, prot, flag, ret);
 	return ret;
 }
 
