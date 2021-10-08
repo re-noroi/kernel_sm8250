@@ -152,7 +152,7 @@ static inline struct smap_psock *smap_psock_sk(const struct sock *sk)
 	return rcu_dereference_sk_user_data(sk);
 }
 
-static bool bpf_tcp_stream_read(const struct sock *sk)
+static bool bpf_tcp_sock_is_readable(struct sock *sk)
 {
 	struct smap_psock *psock;
 	bool empty = true;
@@ -189,7 +189,7 @@ static void build_protos(struct proto prot[SOCKMAP_NUM_CONFIGS],
 	prot[SOCKMAP_BASE].unhash		= bpf_tcp_unhash;
 	prot[SOCKMAP_BASE].close		= bpf_tcp_close;
 	prot[SOCKMAP_BASE].recvmsg		= bpf_tcp_recvmsg;
-	prot[SOCKMAP_BASE].stream_memory_read	= bpf_tcp_stream_read;
+	prot[SOCKMAP_BASE].sock_is_readable	= bpf_tcp_sock_is_readable;
 
 	prot[SOCKMAP_TX]			= prot[SOCKMAP_BASE];
 	prot[SOCKMAP_TX].sendmsg		= bpf_tcp_sendmsg;
