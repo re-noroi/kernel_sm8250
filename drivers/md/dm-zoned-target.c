@@ -868,7 +868,6 @@ static void dmz_dtr(struct dm_target *ti)
 {
 	struct dmz_target *dmz = ti->private;
 
-	flush_workqueue(dmz->chunk_wq);
 	destroy_workqueue(dmz->chunk_wq);
 
 	dmz_dtr_reclaim(dmz->reclaim);
