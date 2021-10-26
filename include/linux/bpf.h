@@ -702,6 +702,7 @@ struct bpf_event_entry {
 	struct rcu_head rcu;
 };
 
+extern spinlock_t bpf_prog_array_owner_lock;
 bool bpf_prog_array_compatible(struct bpf_array *array, const struct bpf_prog *fp);
 int bpf_prog_calc_tag(struct bpf_prog *fp);
 

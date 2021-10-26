@@ -1745,12 +1745,17 @@ static unsigned int __bpf_prog_ret0_warn(const void *ctx,
 }
 #endif
 
+DEFINE_SPINLOCK(bpf_prog_array_owner_lock);
+
 bool bpf_prog_array_compatible(struct bpf_array *array,
 			       const struct bpf_prog *fp)
 {
+	bool ret;
+
 	if (fp->kprobe_override)
 		return false;
 
+	spin_lock(&bpf_prog_array_owner_lock);
 	if (!array->owner_prog_type) {
 		/* There's no owner yet where we could check for
 		 * compatibility.
@@ -1758,13 +1763,14 @@ bool bpf_prog_array_compatible(struct bpf_array *array,
 		array->owner_prog_type = fp->type;
 		array->owner_jited = fp->jited;
 		array->owner_attach_type = fp->expected_attach_type;
-
-		return true;
+		ret = true;
+	} else {
+		ret = array->owner_prog_type == fp->type &&
+		      array->owner_jited == fp->jited &&
+		      array->owner_attach_type == fp->expected_attach_type;
 	}
-
-	return array->owner_prog_type == fp->type &&
-	       array->owner_jited == fp->jited &&
-	       array->owner_attach_type == fp->expected_attach_type;
+	spin_unlock(&bpf_prog_array_owner_lock);
+	return ret;
 }
 
 static int bpf_check_tail_call(const struct bpf_prog *fp)

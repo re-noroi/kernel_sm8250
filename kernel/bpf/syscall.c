@@ -678,8 +678,10 @@ static void bpf_map_show_fdinfo(struct seq_file *m, struct file *filp)
 
 	if (map->map_type == BPF_MAP_TYPE_PROG_ARRAY) {
 		array = container_of(map, struct bpf_array, map);
+		spin_lock(&bpf_prog_array_owner_lock);
 		owner_prog_type = array->owner_prog_type;
 		owner_jited = array->owner_jited;
+		spin_unlock(&bpf_prog_array_owner_lock);
 	}
 
 	seq_printf(m,
