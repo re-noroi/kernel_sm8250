@@ -230,6 +230,7 @@ struct bpf_map {
 	struct bpf_map_def def;
 	__u32 btf_key_type_id;
 	__u32 btf_value_type_id;
+	__u64 map_extra;
 	void *priv;
 	bpf_map_clear_priv_t clear_priv;
 	enum libbpf_map_type libbpf_type;
@@ -1616,6 +1617,7 @@ int bpf_map__reuse_fd(struct bpf_map *map, int fd)
 	map->def.map_flags = info.map_flags;
 	map->btf_key_type_id = info.btf_key_type_id;
 	map->btf_value_type_id = info.btf_value_type_id;
+	map->map_extra = info.map_extra;
 
 	return 0;
 
@@ -1823,7 +1825,7 @@ bpf_object__create_maps(struct bpf_object *obj)
 	int err;
 
 	for (i = 0; i < obj->nr_maps; i++) {
-		struct bpf_create_map_attr create_attr = {};
+		struct bpf_create_map_params create_attr = {};
 		struct bpf_map *map = &obj->maps[i];
 		struct bpf_map_def *def = &map->def;
 		char *cp, errmsg[STRERR_BUFSIZE];
@@ -1840,6 +1842,7 @@ bpf_object__create_maps(struct bpf_object *obj)
 		create_attr.map_ifindex = map->map_ifindex;
 		create_attr.map_type = def->type;
 		create_attr.map_flags = def->map_flags;
+		create_attr.map_extra = map->map_extra;
 		create_attr.key_size = def->key_size;
 		create_attr.value_size = def->value_size;
 		create_attr.max_entries = def->max_entries;
@@ -1856,7 +1859,7 @@ bpf_object__create_maps(struct bpf_object *obj)
 			create_attr.btf_value_type_id = map->btf_value_type_id;
 		}
 
-		*pfd = bpf_create_map_xattr(&create_attr);
+		*pfd = libbpf__bpf_create_map_xattr(&create_attr);
 		if (*pfd < 0 && (create_attr.btf_key_type_id ||
 				 create_attr.btf_value_type_id)) {
 			cp = libbpf_strerror_r(errno, errmsg, sizeof(errmsg));
@@ -1867,7 +1870,7 @@ bpf_object__create_maps(struct bpf_object *obj)
 			create_attr.btf_value_type_id = 0;
 			map->btf_key_type_id = 0;
 			map->btf_value_type_id = 0;
-			*pfd = bpf_create_map_xattr(&create_attr);
+			*pfd = libbpf__bpf_create_map_xattr(&create_attr);
 		}
 
 		if (*pfd < 0) {
@@ -3111,6 +3114,19 @@ __u32 bpf_map__btf_key_type_id(const struct bpf_map *map)
 __u32 bpf_map__btf_value_type_id(const struct bpf_map *map)
 {
 	return map ? map->btf_value_type_id : 0;
+}
+
+__u64 bpf_map__map_extra(const struct bpf_map *map)
+{
+	return map->map_extra;
+}
+
+int bpf_map__set_map_extra(struct bpf_map *map, __u64 map_extra)
+{
+	if (map->fd >= 0)
+		return libbpf_err(-EBUSY);
+	map->map_extra = map_extra;
+	return 0;
 }
 
 int bpf_map__set_priv(struct bpf_map *map, void *priv,
