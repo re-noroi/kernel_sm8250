@@ -10,6 +10,8 @@
 #define __LIBBPF_LIBBPF_INTERNAL_H
 
 #include <stddef.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <errno.h>
 #include <linux/err.h>
 #include "libbpf_legacy.h"
@@ -109,6 +111,29 @@ static inline int libbpf_err_errno(int ret)
 
 	/* legacy: on error return -1 directly and don't touch errno */
 	return ret;
+}
+
+/* if fd is stdin, stdout, or stderr, dup to a fd greater than 2
+ * Takes ownership of the fd passed in, and closes it if calling
+ * fcntl(fd, F_DUPFD_CLOEXEC, 3).
+ */
+static inline int ensure_good_fd(int fd)
+{
+	int old_fd = fd, saved_errno;
+
+	if (fd < 0)
+		return fd;
+	if (fd < 3) {
+		fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+		saved_errno = errno;
+		close(old_fd);
+		if (fd < 0) {
+			pr_warning("failed to dup FD %d to FD > 2: %d\n", old_fd,
+				   -saved_errno);
+			errno = saved_errno;
+		}
+	}
+	return fd;
 }
 
 #endif /* __LIBBPF_LIBBPF_INTERNAL_H */
