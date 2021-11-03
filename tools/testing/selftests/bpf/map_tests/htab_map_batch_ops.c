@@ -17,7 +17,7 @@ static void map_batch_update(int map_fd, __u32 max_entries, int *keys,
 	typedef BPF_DECLARE_PERCPU(int, value);
 	value *v = NULL;
 	int i, j, err;
-	DECLARE_LIBBPF_OPTS(bpf_map_batch_opts, opts,
+	LIBBPF_OPTS(bpf_map_batch_opts, opts,
 		.elem_flags = 0,
 		.flags = 0,
 	);
@@ -91,7 +91,7 @@ void __test_map_lookup_and_delete_batch(bool is_pcpu)
 		.key_size = sizeof(int),
 		.value_size = sizeof(int),
 	};
-	DECLARE_LIBBPF_OPTS(bpf_map_batch_opts, opts,
+	LIBBPF_OPTS(bpf_map_batch_opts, opts,
 		.elem_flags = 0,
 		.flags = 0,
 	);

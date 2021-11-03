@@ -517,7 +517,7 @@ int bpf_obj_get(const char *pathname)
 int bpf_prog_attach(int prog_fd, int target_fd, enum bpf_attach_type type,
 		    unsigned int flags)
 {
-	DECLARE_LIBBPF_OPTS(bpf_prog_attach_opts, opts,
+	LIBBPF_OPTS(bpf_prog_attach_opts, opts,
 		.flags = flags,
 	);
 

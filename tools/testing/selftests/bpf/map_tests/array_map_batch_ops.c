@@ -17,7 +17,7 @@ static void map_batch_update(int map_fd, __u32 max_entries, int *keys,
 {
 	int i, j, err;
 	int cpu_offset = 0;
-	DECLARE_LIBBPF_OPTS(bpf_map_batch_opts, opts,
+	LIBBPF_OPTS(bpf_map_batch_opts, opts,
 		.elem_flags = 0,
 		.flags = 0,
 	);
@@ -82,7 +82,7 @@ static void __test_map_lookup_and_update_batch(bool is_pcpu)
 	__u64 batch = 0;
 	int err, step, value_size;
 	void *values;
-	DECLARE_LIBBPF_OPTS(bpf_map_batch_opts, opts,
+	LIBBPF_OPTS(bpf_map_batch_opts, opts,
 		.elem_flags = 0,
 		.flags = 0,
 	);

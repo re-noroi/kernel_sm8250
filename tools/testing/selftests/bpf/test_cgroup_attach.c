@@ -273,7 +273,7 @@ static int test_multiprog(void)
 {
 	__u32 prog_ids[4], prog_cnt = 0, attach_flags, saved_prog_id;
 	int cg1 = 0, cg2 = 0, cg3 = 0, cg4 = 0, cg5 = 0, key = 0;
-	DECLARE_LIBBPF_OPTS(bpf_prog_attach_opts, attach_opts);
+	LIBBPF_OPTS(bpf_prog_attach_opts, attach_opts);
 	int drop_prog = -1, allow_prog[7] = {}, rc = 0;
 	unsigned long long value;
 	int i = 0;
