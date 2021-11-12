@@ -520,6 +520,10 @@ static const char *reg_type_str(struct bpf_verifier_env *env,
 		strscpy(prefix, "rdonly_", sizeof(prefix));
 	if (type & MEM_RINGBUF)
 		strscpy(prefix, "ringbuf_", sizeof(prefix));
+	if (type & MEM_USER)
+		strscpy(prefix, "user_", sizeof(prefix));
+	if (type & MEM_PERCPU)
+		strscpy(prefix, "percpu_", sizeof(prefix));
 	if (type & PTR_UNTRUSTED)
 		strscpy(prefix, "untrusted_", sizeof(prefix));
 
@@ -4081,6 +4085,20 @@ static int check_ptr_to_btf_access(struct bpf_verifier_env *env,
 		verbose(env,
 			"R%d is ptr_%s invalid variable offset: off=%d, var_off=%s\n",
 			regno, tname, off, tn_buf);
+		return -EACCES;
+	}
+
+	if (reg->type & MEM_USER) {
+		verbose(env,
+			"R%d is ptr_%s access user memory: off=%d\n",
+			regno, tname, off);
+		return -EACCES;
+	}
+
+	if (reg->type & MEM_PERCPU) {
+		verbose(env,
+			"R%d is ptr_%s access percpu memory: off=%d\n",
+			regno, tname, off);
 		return -EACCES;
 	}
 

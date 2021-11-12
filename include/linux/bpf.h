@@ -265,6 +265,12 @@ enum bpf_type_flag {
 	/* MEM points to BPF ring buffer reservation. */
 	MEM_RINGBUF		= BIT(2 + BPF_BASE_TYPE_BITS),
 
+	/* MEM is in user address space. */
+	MEM_USER		= BIT(3 + BPF_BASE_TYPE_BITS),
+
+	/* Per-CPU pointers cannot be accessed directly. */
+	MEM_PERCPU		= BIT(4 + BPF_BASE_TYPE_BITS),
+
 	/* Indicates that the argument will be released. */
 	OBJ_RELEASE		= BIT(5 + BPF_BASE_TYPE_BITS),
 
