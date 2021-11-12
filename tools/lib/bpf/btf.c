@@ -24,7 +24,8 @@
 #define IS_MODIFIER(k) (((k) == BTF_KIND_TYPEDEF) || \
 		((k) == BTF_KIND_VOLATILE) || \
 		((k) == BTF_KIND_CONST) || \
-		((k) == BTF_KIND_RESTRICT))
+		((k) == BTF_KIND_RESTRICT) || \
+		((k) == BTF_KIND_TYPE_TAG))
 
 #define IS_VAR(k) ((k) == BTF_KIND_VAR)
 
@@ -169,6 +170,7 @@ static int btf_type_size(struct btf_type *t)
 	case BTF_KIND_CONST:
 	case BTF_KIND_VOLATILE:
 	case BTF_KIND_RESTRICT:
+	case BTF_KIND_TYPE_TAG:
 	case BTF_KIND_PTR:
 	case BTF_KIND_TYPEDEF:
 	case BTF_KIND_FUNC:
@@ -289,6 +291,7 @@ __s64 btf__resolve_size(const struct btf *btf, __u32 type_id)
 		case BTF_KIND_RESTRICT:
 		case BTF_KIND_VAR:
 		case BTF_KIND_DECL_TAG:
+		case BTF_KIND_TYPE_TAG:
 			type_id = t->type;
 			break;
 		case BTF_KIND_ARRAY:
