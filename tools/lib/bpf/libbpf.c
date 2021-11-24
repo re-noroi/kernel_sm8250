@@ -1825,7 +1825,8 @@ bpf_object__create_maps(struct bpf_object *obj)
 	int err;
 
 	for (i = 0; i < obj->nr_maps; i++) {
-		struct bpf_create_map_params create_attr = {};
+		LIBBPF_OPTS(bpf_map_create_opts, create_attr);
+		const char *map_name = NULL;
 		struct bpf_map *map = &obj->maps[i];
 		struct bpf_map_def *def = &map->def;
 		char *cp, errmsg[STRERR_BUFSIZE];
@@ -1838,14 +1839,10 @@ bpf_object__create_maps(struct bpf_object *obj)
 		}
 
 		if (obj->caps.name)
-			create_attr.name = map->name;
+			map_name = map->name;
 		create_attr.map_ifindex = map->map_ifindex;
-		create_attr.map_type = def->type;
 		create_attr.map_flags = def->map_flags;
 		create_attr.map_extra = map->map_extra;
-		create_attr.key_size = def->key_size;
-		create_attr.value_size = def->value_size;
-		create_attr.max_entries = def->max_entries;
 		create_attr.btf_fd = 0;
 		create_attr.btf_key_type_id = 0;
 		create_attr.btf_value_type_id = 0;
@@ -1859,7 +1856,9 @@ bpf_object__create_maps(struct bpf_object *obj)
 			create_attr.btf_value_type_id = map->btf_value_type_id;
 		}
 
-		*pfd = libbpf__bpf_create_map_xattr(&create_attr);
+		*pfd = bpf_map_create(def->type, map_name,
+				      def->key_size, def->value_size,
+				      def->max_entries, &create_attr);
 		if (*pfd < 0 && (create_attr.btf_key_type_id ||
 				 create_attr.btf_value_type_id)) {
 			cp = libbpf_strerror_r(errno, errmsg, sizeof(errmsg));
@@ -1870,7 +1869,9 @@ bpf_object__create_maps(struct bpf_object *obj)
 			create_attr.btf_value_type_id = 0;
 			map->btf_key_type_id = 0;
 			map->btf_value_type_id = 0;
-			*pfd = libbpf__bpf_create_map_xattr(&create_attr);
+			*pfd = bpf_map_create(def->type, map_name,
+					      def->key_size, def->value_size,
+					      def->max_entries, &create_attr);
 		}
 
 		if (*pfd < 0) {
