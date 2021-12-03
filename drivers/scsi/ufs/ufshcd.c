@@ -6679,6 +6679,28 @@ static irqreturn_t ufshcd_uic_cmd_compl(struct ufs_hba *hba, u32 intr_status)
 	return retval;
 }
 
+/* Called under host_lock by the owner of the outstanding SCSI command. */
+static void ufshcd_release_scsi_cmd(struct ufs_hba *hba,
+				    struct ufshcd_lrb *lrbp)
+{
+	struct scsi_cmnd *cmd = lrbp->cmd;
+
+	ufshcd_update_tag_stats_completion(hba, cmd);
+	scsi_dma_unmap(cmd);
+	lrbp->compl_time_stamp = ktime_get();
+	update_req_stats(hba, lrbp);
+	ufshcd_complete_lrbp_crypto(hba, cmd, lrbp);
+	lrbp->cmd = NULL;
+	hba->ufs_stats.clk_rel.ctx = XFR_REQ_COMPL;
+	if (cmd->request)
+		ufshcd_pm_qos_put(hba);
+
+	/* Gating and hibernation must see the last slot released. */
+	clear_bit_unlock(lrbp->task_tag, &hba->lrb_in_use);
+	__ufshcd_release(hba, false);
+	__ufshcd_hibern8_release(hba, false);
+}
+
 /**
  * __ufshcd_transfer_req_compl - handle SCSI and query command completion
  * @hba: per adapter instance
@@ -6689,7 +6711,6 @@ static void __ufshcd_transfer_req_compl(struct ufs_hba *hba,
 {
 	struct ufshcd_lrb *lrbp;
 	struct scsi_cmnd *cmd;
-	int result;
 	int index;
 
 	for_each_set_bit(index, &completed_reqs, hba->nutrs) {
@@ -6697,31 +6718,8 @@ static void __ufshcd_transfer_req_compl(struct ufs_hba *hba,
 		cmd = lrbp->cmd;
 		if (cmd) {
 			ufshcd_cond_add_cmd_trace(hba, index, "scsi_cmpl");
-			ufshcd_update_tag_stats_completion(hba, cmd);
-			result = ufshcd_transfer_rsp_status(hba, lrbp);
-			scsi_dma_unmap(cmd);
-			cmd->result = result;
-			lrbp->compl_time_stamp = ktime_get();
-			update_req_stats(hba, lrbp);
-			ufshcd_complete_lrbp_crypto(hba, cmd, lrbp);
-			/* Mark completed command as NULL in LRB */
-			lrbp->cmd = NULL;
-			hba->ufs_stats.clk_rel.ctx = XFR_REQ_COMPL;
-			if (cmd->request) {
-				ufshcd_pm_qos_put(hba);
-			}
-			clear_bit_unlock(index, &hba->lrb_in_use);
-			/*
-			 *__ufshcd_release and __ufshcd_hibern8_release is
-			 * called after clear_bit_unlock so that
-			 * these function can be called with updated state of
-			 * lrb_in_use flag so that for last transfer req
-			 * completion, gate and hibernate work function would
-			 * be called to gate the clock and put the link in
-			 * hibern8 state.
-			 */
-			__ufshcd_release(hba, false);
-			__ufshcd_hibern8_release(hba, false);
+			cmd->result = ufshcd_transfer_rsp_status(hba, lrbp);
+			ufshcd_release_scsi_cmd(hba, lrbp);
 
 			/* Do not touch lrbp after scsi done */
 			cmd->scsi_done(cmd);
