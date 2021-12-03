@@ -8261,15 +8261,17 @@ static int ufshcd_abort(struct scsi_cmnd *cmd)
 	}
 
 cleanup:
-	scsi_dma_unmap(cmd);
-
+	/* The completion interrupt may have released this command already. */
 	ufs_spin_lock_irqsave(host->host_lock, flags);
-	ufshcd_outstanding_req_clear(hba, tag);
-	hba->lrb[tag].cmd = NULL;
+	if (lrbp->cmd == cmd &&
+	    __test_and_clear_bit(tag, &hba->outstanding_reqs)) {
+		ufshcd_release_scsi_cmd(hba, lrbp);
+		if (ufshcd_is_clkscaling_supported(hba))
+			hba->clk_scaling.active_reqs--;
+		ufshcd_clk_scaling_update_busy(hba);
+		wake_up(&hba->dev_cmd.tag_wq);
+	}
 	ufs_spin_unlock_irqrestore(host->host_lock, flags);
-
-	clear_bit_unlock(tag, &hba->lrb_in_use);
-	wake_up(&hba->dev_cmd.tag_wq);
 
 out:
 	if (!err) {
@@ -8280,10 +8282,7 @@ out:
 		err = FAILED;
 	}
 
-	/*
-	 * This ufshcd_release_all() corresponds to the original scsi cmd that
-	 * got aborted here (as we won't get any IRQ for it).
-	 */
+	/* Drop the abort handler's own hold, not the command's hold. */
 	ufshcd_release_all(hba);
 	return err;
 }
