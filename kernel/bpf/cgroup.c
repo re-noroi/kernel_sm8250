@@ -655,7 +655,6 @@ int __cgroup_bpf_run_filter_skb(struct sock *sk,
 	} else {
 		ret = BPF_PROG_RUN_ARRAY_CG(&cgrp->bpf.effective[atype], skb,
 					    __bpf_prog_run_save_cb);
-		ret = (ret == 1 ? 0 : -EPERM);
 	}
 	bpf_restore_data_end(skb, saved_data_end);
 	if (offset > 0)
@@ -686,13 +685,12 @@ int __cgroup_bpf_run_filter_sk(struct sock *sk,
 {
 	enum cgroup_bpf_attach_type atype = to_cgroup_bpf_attach_type(type);
 	struct cgroup *cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
-	int ret;
 
 	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
 		return -EINVAL;
 
-	ret = BPF_PROG_RUN_ARRAY_CG(&cgrp->bpf.effective[atype], sk, bpf_prog_run);
-	return ret == 1 ? 0 : -EPERM;
+	return BPF_PROG_RUN_ARRAY_CG(&cgrp->bpf.effective[atype], sk,
+				     bpf_prog_run);
 }
 EXPORT_SYMBOL(__cgroup_bpf_run_filter_sk);
 
@@ -722,7 +720,6 @@ int __cgroup_bpf_run_filter_sock_addr(struct sock *sk,
 	};
 	struct sockaddr_storage unspec;
 	struct cgroup *cgrp;
-	int ret;
 
 	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
 		return -EINVAL;
@@ -739,10 +736,8 @@ int __cgroup_bpf_run_filter_sock_addr(struct sock *sk,
 	}
 
 	cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
-	ret = BPF_PROG_RUN_ARRAY_CG(&cgrp->bpf.effective[atype], &ctx,
-					  bpf_prog_run);
-
-	return ret == 1 ? 0 : -EPERM;
+	return BPF_PROG_RUN_ARRAY_CG(&cgrp->bpf.effective[atype], &ctx,
+					   bpf_prog_run);
 }
 EXPORT_SYMBOL(__cgroup_bpf_run_filter_sock_addr);
 
@@ -754,16 +749,13 @@ int __cgroup_bpf_run_filter_bind(struct sock *sk, struct sockaddr *uaddr,
 		.uaddr = uaddr,
 	};
 	struct cgroup *cgrp;
-	int ret;
 
 	if (atype != CGROUP_INET4_BIND && atype != CGROUP_INET6_BIND)
 		return -EINVAL;
 
 	cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
-	ret = BPF_PROG_RUN_ARRAY_CG_FLAGS(&cgrp->bpf.effective[atype], &ctx,
-					  bpf_prog_run, flags);
-
-	return ret == 1 ? 0 : -EPERM;
+	return BPF_PROG_RUN_ARRAY_CG_FLAGS(&cgrp->bpf.effective[atype], &ctx,
+					   bpf_prog_run, flags);
 }
 EXPORT_SYMBOL(__cgroup_bpf_run_filter_bind);
 
@@ -789,14 +781,12 @@ int __cgroup_bpf_run_filter_sock_ops(struct sock *sk,
 {
 	enum cgroup_bpf_attach_type atype = to_cgroup_bpf_attach_type(type);
 	struct cgroup *cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
-	int ret;
 
 	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
 		return -EINVAL;
 
-	ret = BPF_PROG_RUN_ARRAY_CG(&cgrp->bpf.effective[atype], sock_ops,
-				    bpf_prog_run);
-	return ret == 1 ? 0 : -EPERM;
+	return BPF_PROG_RUN_ARRAY_CG(&cgrp->bpf.effective[atype], sock_ops,
+				     bpf_prog_run);
 }
 EXPORT_SYMBOL(__cgroup_bpf_run_filter_sock_ops);
 
@@ -810,18 +800,18 @@ int __cgroup_bpf_check_dev_permission(short dev_type, u32 major, u32 minor,
 		.major = major,
 		.minor = minor,
 	};
-	int allow = 1;
+	int ret;
 
 	if (atype == CGROUP_BPF_ATTACH_TYPE_INVALID)
 		return -EINVAL;
 
 	rcu_read_lock();
 	cgrp = task_dfl_cgroup(current);
-	allow = BPF_PROG_RUN_ARRAY_CG(&cgrp->bpf.effective[atype], &ctx,
+	ret = BPF_PROG_RUN_ARRAY_CG(&cgrp->bpf.effective[atype], &ctx,
 				      bpf_prog_run);
 	rcu_read_unlock();
 
-	return !allow;
+	return ret;
 }
 EXPORT_SYMBOL(__cgroup_bpf_check_dev_permission);
 
@@ -971,14 +961,14 @@ int __cgroup_bpf_run_filter_sysctl(struct ctl_table_header *head,
 
 	kfree(ctx.cur_val);
 
-	if (ret == 1 && ctx.new_updated) {
+	if (!ret && ctx.new_updated) {
 		*new_buf = ctx.new_val;
 		*pcount = ctx.new_len;
 	} else {
 		kfree(ctx.new_val);
 	}
 
-	return ret == 1 ? 0 : -EPERM;
+	return ret;
 }
 EXPORT_SYMBOL(__cgroup_bpf_run_filter_sysctl);
 
@@ -1085,10 +1075,8 @@ int __cgroup_bpf_run_filter_setsockopt(struct sock *sk, int *level,
 				    &ctx, bpf_prog_run);
 	release_sock(sk);
 
-	if (!ret) {
-		ret = -EPERM;
+	if (ret)
 		goto out;
-	}
 
 	if (ctx.optlen == -1) {
 		/* optlen set to -1, bypass kernel */
@@ -1206,10 +1194,8 @@ int __cgroup_bpf_run_filter_getsockopt(struct sock *sk, int level,
 				    &ctx, bpf_prog_run);
 	release_sock(sk);
 
-	if (!ret) {
-		ret = -EPERM;
+	if (ret)
 		goto out;
-	}
 
 	if (optval && (ctx.optlen > max_optlen || ctx.optlen < 0)) {
 		if (orig_optlen > PAGE_SIZE && ctx.optlen >= 0) {
