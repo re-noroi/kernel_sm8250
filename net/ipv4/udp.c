@@ -88,6 +88,7 @@
 #include <linux/fcntl.h>
 #include <linux/module.h>
 #include <linux/socket.h>
+#include <linux/bpf-cgroup.h>
 #include <linux/sockios.h>
 #include <linux/igmp.h>
 #include <linux/inetdevice.h>

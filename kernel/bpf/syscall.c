@@ -10,6 +10,7 @@
  * General Public License for more details.
  */
 #include <linux/bpf.h>
+#include <linux/bpf-cgroup.h>
 #include <linux/rcupdate_trace.h>
 #include <linux/memcontrol.h>
 #include <linux/bpf_trace.h>

@@ -34,6 +34,7 @@
 #include <linux/errno.h>
 #include <linux/init_task.h>
 #include <linux/kernel.h>
+#include <linux/bpf-cgroup.h>
 #include <linux/magic.h>
 #include <linux/mutex.h>
 #include <linux/mount.h>

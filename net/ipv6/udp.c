@@ -24,6 +24,7 @@
 #include <linux/errno.h>
 #include <linux/types.h>
 #include <linux/socket.h>
+#include <linux/bpf-cgroup.h>
 #include <linux/sockios.h>
 #include <linux/net.h>
 #include <linux/in6.h>
