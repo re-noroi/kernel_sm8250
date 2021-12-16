@@ -546,6 +546,7 @@ struct swevent_hlist {
 #define PERF_ATTACH_TASK_DATA	0x08
 #define PERF_ATTACH_ITRACE	0x10
 
+struct bpf_prog;
 struct perf_cgroup;
 struct ring_buffer;
 
