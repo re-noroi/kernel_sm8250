@@ -2084,7 +2084,7 @@ static const struct bpf_func_proto bpf_trace_printk_dummy_proto = {
 	.func		= bpf_trace_printk_dummy,
 	.gpl_only	= true,
 	.ret_type	= RET_INTEGER,
-	.arg1_type	= ARG_PTR_TO_MEM,
+	.arg1_type	= ARG_PTR_TO_MEM | MEM_RDONLY,
 	.arg2_type	= ARG_CONST_SIZE,
 };
 
