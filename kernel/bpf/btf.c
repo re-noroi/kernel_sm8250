@@ -4774,8 +4774,8 @@ again:
 	return true;
 }
 
-static int btf_global_arg_size(struct bpf_verifier_log *log, const struct btf *btf,
-			       const struct btf_type *ptr, u32 arg, u32 *size)
+static int btf_arg_size(struct bpf_verifier_log *log, const struct btf *btf,
+			const struct btf_type *ptr, u32 arg, u32 *size)
 {
 	const struct btf_type *t = btf_type_skip_modifiers(btf, ptr->type, NULL);
 	const struct btf_type *ref = btf_resolve_size(btf, t, size);
@@ -4791,6 +4791,74 @@ static int btf_global_arg_size(struct bpf_verifier_log *log, const struct btf *b
 		return -EINVAL;
 	}
 	return 0;
+}
+
+/* Returns true if struct is composed of scalars, 4 levels of nesting allowed */
+static bool __btf_type_is_scalar_struct(struct bpf_verifier_log *log,
+					const struct btf *btf,
+					const struct btf_type *t, int rec)
+{
+	const struct btf_type *member_type;
+	const struct btf_member *member;
+	u32 i;
+
+	if (!btf_type_is_struct(t))
+		return false;
+
+	for_each_member(i, t, member) {
+		const struct btf_array *array;
+
+		member_type = btf_type_skip_modifiers(btf, member->type, NULL);
+		if (btf_type_is_struct(member_type)) {
+			if (rec >= 3) {
+				bpf_log(log, "max struct nesting depth exceeded\n");
+				return false;
+			}
+			if (!__btf_type_is_scalar_struct(log, btf, member_type, rec + 1))
+				return false;
+			continue;
+		}
+		if (btf_type_is_array(member_type)) {
+			array = btf_type_array(member_type);
+			if (!array->nelems)
+				return false;
+			member_type = btf_type_skip_modifiers(btf, array->type, NULL);
+			if (!btf_type_is_scalar(member_type))
+				return false;
+			continue;
+		}
+		if (!btf_type_is_scalar(member_type))
+			return false;
+	}
+	return true;
+}
+
+int btf_check_kfunc_mem_arg(struct bpf_verifier_env *env, const struct btf *btf,
+			    const struct btf_type *t, u32 regno)
+{
+	struct bpf_reg_state *reg = &cur_regs(env)[regno];
+	const struct btf_type *pointee;
+	u32 size;
+
+	if (check_func_arg_reg_off(env, reg, regno, ARG_DONTCARE))
+		return -EINVAL;
+	if (btf_get_prog_ctx_type(&env->log, btf, t, env->prog->type, regno - 1)) {
+		if (reg->type != PTR_TO_CTX) {
+			bpf_log(&env->log, "R%d expected pointer to ctx\n", regno);
+			return -EINVAL;
+		}
+		return 0;
+	}
+
+	pointee = btf_type_skip_modifiers(btf, t->type, NULL);
+	if (!btf_type_is_scalar(pointee) &&
+	    !__btf_type_is_scalar_struct(&env->log, btf, pointee, 0)) {
+		bpf_log(&env->log, "R%d must point to scalar or struct with scalars\n", regno);
+		return -EINVAL;
+	}
+	if (btf_arg_size(&env->log, btf, t, regno - 1, &size))
+		return -EINVAL;
+	return check_mem_reg(env, reg, regno, size);
 }
 
 static int btf_check_func_arg_match(struct bpf_verifier_env *env,
@@ -4865,7 +4933,7 @@ static int btf_check_func_arg_match(struct bpf_verifier_env *env,
 		} else if (ptr_to_mem_ok && processing_call) {
 			u32 type_size;
 
-			if (btf_global_arg_size(log, btf, t, i, &type_size))
+			if (btf_arg_size(log, btf, t, i, &type_size))
 				return -EINVAL;
 			if (check_mem_reg(env, reg, regno, type_size))
 				return -EINVAL;
@@ -5044,7 +5112,7 @@ int btf_prepare_func_args(struct bpf_verifier_env *env, int subprog,
 				reg[i + 1].type = PTR_TO_CTX;
 				continue;
 			}
-			if (btf_global_arg_size(log, btf, t, i, &reg[i + 1].mem_size))
+			if (btf_arg_size(log, btf, t, i, &reg[i + 1].mem_size))
 				return -EINVAL;
 			reg[i + 1].type = PTR_TO_MEM | PTR_MAYBE_NULL;
 			continue;

@@ -6469,6 +6469,15 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	args = (const struct btf_param *)(func_proto + 1);
 	for (i = 0; i < nargs; i++) {
 		t = btf_type_skip_modifiers(btf_vmlinux, args[i].type, NULL);
+		if (btf_type_is_ptr(t)) {
+			err = btf_check_kfunc_mem_arg(env, btf_vmlinux, t, i + 1);
+			if (err)
+				return err;
+			err = mark_btf_func_reg_size(env, i + 1, sizeof(void *));
+			if (err)
+				return err;
+			continue;
+		}
 		if (!btf_type_is_scalar(t) || t->size > sizeof(u64) ||
 		    regs[i + 1].type != SCALAR_VALUE)
 			return -EINVAL;
