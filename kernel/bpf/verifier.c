@@ -5559,9 +5559,7 @@ static int check_helper_call(struct bpf_verifier_env *env, int func_id, int insn
 		u32 ret_btf_id;
 
 		mark_reg_known_zero(env, regs, BPF_REG_0);
-		regs[BPF_REG_0].type = (ret_type & PTR_MAYBE_NULL) ?
-						     PTR_TO_BTF_ID | PTR_MAYBE_NULL :
-						     PTR_TO_BTF_ID;
+		regs[BPF_REG_0].type = PTR_TO_BTF_ID | ret_flag;
 		ret_btf_id = fn->ret_btf_id ? *fn->ret_btf_id : 0;
 		if (!ret_btf_id || !btf_vmlinux || !btf_type_by_id(btf_vmlinux, ret_btf_id)) {
 			verbose(env, "invalid return type %u of func %s#%d\n",
