@@ -3909,7 +3909,8 @@ void blk_pre_runtime_resume(struct request_queue *q)
 		return;
 
 	spin_lock_irq(q->queue_lock);
-	WRITE_ONCE(q->rpm_status, RPM_RESUMING);
+	if (!q->mq_ops || q->rpm_status == RPM_SUSPENDED)
+		WRITE_ONCE(q->rpm_status, RPM_RESUMING);
 	spin_unlock_irq(q->queue_lock);
 }
 EXPORT_SYMBOL(blk_pre_runtime_resume);
@@ -3933,7 +3934,8 @@ void blk_post_runtime_resume(struct request_queue *q, int err)
 	if (!q->dev)
 		return;
 
-	if (!err && q->mq_ops) {
+	/* Keep the queue usable for SCSI recovery even if resume failed. */
+	if (q->mq_ops) {
 		blk_set_runtime_active(q);
 		return;
 	}
@@ -3980,7 +3982,8 @@ void blk_set_runtime_active(struct request_queue *q)
 	spin_unlock_irq(q->queue_lock);
 
 	/* System resume can also be called for an already active queue. */
-	if (q->mq_ops && old_status != RPM_ACTIVE)
+	if (q->mq_ops && (old_status == RPM_RESUMING ||
+			  old_status == RPM_SUSPENDED))
 		blk_clear_pm_only(q);
 }
 EXPORT_SYMBOL(blk_set_runtime_active);
