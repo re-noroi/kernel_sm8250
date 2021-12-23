@@ -1198,7 +1198,7 @@ void wq_worker_sleeping(struct task_struct *task)
 		if (next) {
 			if (worker->current_pwq)
 				worker->current_pwq->stats[PWQ_STAT_CM_WAKEUP]++;
-			wake_up_process(next->task);
+			wake_up_worker(pool);
 		}
 	}
 	spin_unlock_irq(&pool->lock);
