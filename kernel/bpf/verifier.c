@@ -2839,14 +2839,15 @@ static int get_callee_stack_depth(struct bpf_verifier_env *env,
 }
 #endif
 
-static int check_ptr_off_reg(struct bpf_verifier_env *env,
-			     const struct bpf_reg_state *reg, int regno)
+static int __check_ptr_off_reg(struct bpf_verifier_env *env,
+			       const struct bpf_reg_state *reg, int regno,
+			       bool fixed_off_ok)
 {
 	/* Access to this pointer-typed register or passing it to a helper
 	 * is only allowed in its original, unmodified form.
 	 */
 
-	if (reg->off) {
+	if (!fixed_off_ok && reg->off) {
 		verbose(env, "dereference of modified %s ptr R%d off=%d disallowed\n",
 			reg_type_str[reg->type], regno, reg->off);
 		return -EACCES;
@@ -2862,6 +2863,12 @@ static int check_ptr_off_reg(struct bpf_verifier_env *env,
 	}
 
 	return 0;
+}
+
+static int check_ptr_off_reg(struct bpf_verifier_env *env,
+			     const struct bpf_reg_state *reg, int regno)
+{
+	return __check_ptr_off_reg(env, reg, regno, false);
 }
 /* BPF architecture zero extends alu32 ops into 64-bit registesr */
 static void zext_32_to_64(struct bpf_reg_state *reg)
@@ -3495,9 +3502,6 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 regno,
 		      arg_type == ARG_PTR_TO_CTX_OR_NULL)) {
 			if (type != expected_type)
 				goto err_type;
-			err = check_ptr_off_reg(env, reg, regno);
-			if (err < 0)
-				return err;
 		}
 	} else if (arg_type == ARG_PTR_TO_SOCK_COMMON) {
 		expected_type = PTR_TO_SOCK_COMMON;
@@ -3544,6 +3548,22 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 regno,
 	} else {
 		verbose(env, "unsupported arg_type %d\n", arg_type);
 		return -EFAULT;
+	}
+
+	switch ((u32)type) {
+	case SCALAR_VALUE:
+	/* Pointer types where reg offset is explicitly allowed: */
+	case PTR_TO_PACKET:
+	case PTR_TO_PACKET_META:
+	case PTR_TO_MAP_VALUE:
+	case PTR_TO_STACK:
+		break;
+	/* All the rest must be rejected: */
+	default:
+		err = check_ptr_off_reg(env, reg, regno);
+		if (err < 0)
+			return err;
+		break;
 	}
 
 	if (arg_type == ARG_CONST_MAP_PTR) {
