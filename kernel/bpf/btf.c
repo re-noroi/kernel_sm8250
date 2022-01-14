@@ -4834,7 +4834,7 @@ static bool __btf_type_is_scalar_struct(struct bpf_verifier_log *log,
 }
 
 int btf_check_kfunc_mem_arg(struct bpf_verifier_env *env, const struct btf *btf,
-			    const struct btf_type *t, u32 regno)
+			    const struct btf_type *t, u32 regno, bool size_arg)
 {
 	struct bpf_reg_state *reg = &cur_regs(env)[regno];
 	const struct btf_type *pointee;
@@ -4852,10 +4852,13 @@ int btf_check_kfunc_mem_arg(struct bpf_verifier_env *env, const struct btf *btf,
 
 	pointee = btf_type_skip_modifiers(btf, t->type, NULL);
 	if (!btf_type_is_scalar(pointee) &&
-	    !__btf_type_is_scalar_struct(&env->log, btf, pointee, 0)) {
+	    !__btf_type_is_scalar_struct(&env->log, btf, pointee, 0) &&
+	    !(size_arg && btf_type_is_void(pointee))) {
 		bpf_log(&env->log, "R%d must point to scalar or struct with scalars\n", regno);
 		return -EINVAL;
 	}
+	if (size_arg)
+		return check_kfunc_mem_size_reg(env, regno + 1);
 	if (btf_arg_size(&env->log, btf, t, regno - 1, &size))
 		return -EINVAL;
 	return check_mem_reg(env, reg, regno, size);

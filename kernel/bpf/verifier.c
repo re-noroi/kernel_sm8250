@@ -4773,6 +4773,56 @@ static int check_helper_mem_access(struct bpf_verifier_env *env, int regno,
 	}
 }
 
+static int check_mem_size_reg(struct bpf_verifier_env *env,
+			      struct bpf_reg_state *reg, u32 regno,
+			      enum bpf_access_type access_type,
+			      bool zero_size_allowed, struct bpf_call_arg_meta *meta)
+{
+	int err;
+
+	/* This is used to refine r0 return value bounds for helpers
+	 * that enforce this value as an upper bound on return values.
+	 * See do_refine_retval_range() for helpers that can refine
+	 * the return value. C type of helper is u32 so we pull register
+	 * bound from umax_value however, if negative verifier errors
+	 * out. Only upper bounds can be learned because retval is an
+	 * int type and negative retvals are allowed.
+	 */
+	if (meta)
+		meta->msize_max_value = reg->umax_value;
+
+	/* Variable sizes require initialized memory, but do not change
+	 * the access permissions required by the helper.
+	 */
+	if (!tnum_is_const(reg->var_off))
+		meta = NULL;
+
+	if (reg->smin_value < 0) {
+		verbose(env, "R%d min value is negative, either use unsigned or 'var &= const'\n",
+			regno);
+		return -EACCES;
+	}
+
+	if (reg->umin_value == 0) {
+		err = check_helper_mem_access(env, regno - 1, 0, access_type,
+					      zero_size_allowed, meta);
+		if (err)
+			return err;
+	}
+
+	if (reg->umax_value >= BPF_MAX_VAR_SIZ) {
+		verbose(env,
+			"R%d unbounded memory access, use 'var &= const' or 'if (var < const)'\n",
+			regno);
+		return -EACCES;
+	}
+	err = check_helper_mem_access(env, regno - 1, reg->umax_value,
+				      access_type, zero_size_allowed, meta);
+	if (!err)
+		err = mark_chain_precision(env, regno);
+	return err;
+}
+
 int check_mem_reg(struct bpf_verifier_env *env, struct bpf_reg_state *reg,
 		  u32 regno, u32 mem_size)
 {
@@ -4805,6 +4855,42 @@ int check_mem_reg(struct bpf_verifier_env *env, struct bpf_reg_state *reg,
 	if (may_be_null)
 		*reg = saved_reg;
 
+	return err;
+}
+
+int check_kfunc_mem_size_reg(struct bpf_verifier_env *env, u32 regno)
+{
+	struct bpf_reg_state *mem_reg, *reg, saved_reg;
+	bool may_be_null;
+	int err;
+
+	if (WARN_ON_ONCE(regno < BPF_REG_2 || regno > BPF_REG_5))
+		return -EFAULT;
+	reg = &cur_regs(env)[regno];
+	mem_reg = reg - 1;
+	err = check_reg_arg(env, regno - 1, SRC_OP);
+	err = err ?: check_reg_arg(env, regno, SRC_OP);
+	if (err)
+		return err;
+	if (reg_is_pkt_pointer(mem_reg) && !may_access_direct_pkt_data(env, NULL, BPF_WRITE))
+		return -EACCES;
+	if (register_is_null(mem_reg)) {
+		err = mark_chain_precision(env, regno - 1);
+		if (err)
+			return err;
+	}
+
+	may_be_null = type_may_be_null(mem_reg->type);
+	if (may_be_null) {
+		saved_reg = *mem_reg;
+		mark_ptr_not_null_reg(mem_reg);
+	}
+
+	err = check_mem_size_reg(env, reg, regno, BPF_READ, true, NULL);
+	err = err ?: check_mem_size_reg(env, reg, regno, BPF_WRITE, true, NULL);
+
+	if (may_be_null)
+		*mem_reg = saved_reg;
 	return err;
 }
 
@@ -5259,44 +5345,7 @@ skip_type_check:
 		enum bpf_access_type access_type = func_arg_access_type(fn->arg_type[arg - 1]);
 		bool zero_size_allowed = (arg_type == ARG_CONST_SIZE_OR_ZERO);
 
-		/* This is used to refine r0 return value bounds for helpers
-		 * that enforce this value as an upper bound on return values.
-		 * See do_refine_retval_range() for helpers that can refine
-		 * the return value. C type of helper is u32 so we pull register
-		 * bound from umax_value however, if negative verifier errors
-		 * out. Only upper bounds can be learned because retval is an
-		 * int type and negative retvals are allowed.
-		 */
-		meta->msize_max_value = reg->umax_value;
-
-		/* Variable sizes require initialized memory, but do not change
-		 * the access permissions required by the helper.
-		 */
-		if (!tnum_is_const(reg->var_off))
-			meta = NULL;
-
-		if (reg->smin_value < 0) {
-			verbose(env, "R%d min value is negative, either use unsigned or 'var &= const'\n",
-				regno);
-			return -EACCES;
-		}
-
-		if (reg->umin_value == 0) {
-			err = check_helper_mem_access(env, regno - 1, 0, access_type,
-						      zero_size_allowed, meta);
-			if (err)
-				return err;
-		}
-
-		if (reg->umax_value >= BPF_MAX_VAR_SIZ) {
-			verbose(env, "R%d unbounded memory access, use 'var &= const' or 'if (var < const)'\n",
-				regno);
-			return -EACCES;
-		}
-		err = check_helper_mem_access(env, regno - 1, reg->umax_value,
-					      access_type, zero_size_allowed, meta);
-		if (!err)
-			err = mark_chain_precision(env, regno);
+		err = check_mem_size_reg(env, reg, regno, access_type, zero_size_allowed, meta);
 	} else if (arg_type_is_alloc_size(arg_type)) {
 		if (!tnum_is_const(reg->var_off)) {
 			verbose(env, "R%d unbounded size, use 'var &= const' or 'if (var < const)'\n",
@@ -6441,12 +6490,57 @@ static int mark_btf_func_reg_size(struct bpf_verifier_env *env, u32 regno,
 	return mark_reg_read(env, reg, reg->parent, REG_LIVE_READ32);
 }
 
+static bool __kfunc_param_match_suffix(const struct btf *btf,
+				       const struct btf_param *arg,
+				       const char *suffix)
+{
+	int suffix_len = strlen(suffix), len;
+	const char *param_name;
+
+	/* In the future, this can be ported to use BTF tagging */
+	param_name = btf_name_by_offset(btf, arg->name_off);
+	if (!param_name || !*param_name)
+		return false;
+	len = strlen(param_name);
+	if (len < suffix_len)
+		return false;
+	param_name += len - suffix_len;
+	return !strncmp(param_name, suffix, suffix_len);
+}
+
+static bool is_kfunc_arg_mem_size(const struct btf *btf,
+				  const struct btf_param *arg,
+				  const struct bpf_reg_state *reg)
+{
+	const struct btf_type *t;
+
+	t = btf_type_skip_modifiers(btf, arg->type, NULL);
+	if (!btf_type_is_scalar(t) || reg->type != SCALAR_VALUE)
+		return false;
+
+	return __kfunc_param_match_suffix(btf, arg, "__sz");
+}
+
+static bool is_kfunc_arg_const_mem_size(const struct btf *btf,
+					const struct btf_param *arg,
+					const struct bpf_reg_state *reg)
+{
+	const struct btf_type *t;
+
+	t = btf_type_skip_modifiers(btf, arg->type, NULL);
+	if (!btf_type_is_scalar(t) || reg->type != SCALAR_VALUE)
+		return false;
+
+	return __kfunc_param_match_suffix(btf, arg, "__szk");
+}
+
 static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 {
 	const struct btf_type *t, *func, *func_proto;
 	struct bpf_reg_state *regs = cur_regs(env);
 	const struct btf_param *args;
 	u32 i, nargs, func_id = insn->imm;
+	bool constant_found = false;
 	const u32 *flags;
 	int err;
 
@@ -6470,7 +6564,22 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	for (i = 0; i < nargs; i++) {
 		t = btf_type_skip_modifiers(btf_vmlinux, args[i].type, NULL);
 		if (btf_type_is_ptr(t)) {
-			err = btf_check_kfunc_mem_arg(env, btf_vmlinux, t, i + 1);
+			bool size_arg = false;
+
+			if (i + 1 < nargs) {
+				const struct btf_param *next = &args[i + 1];
+				struct bpf_reg_state *len = &regs[i + 2];
+
+				if (is_kfunc_arg_const_mem_size(btf_vmlinux, next, len)) {
+					if (constant_found || !tnum_is_const(len->var_off))
+						return -EINVAL;
+					constant_found = true;
+					size_arg = true;
+				} else {
+					size_arg = is_kfunc_arg_mem_size(btf_vmlinux, next, len);
+				}
+			}
+			err = btf_check_kfunc_mem_arg(env, btf_vmlinux, t, i + 1, size_arg);
 			if (err)
 				return err;
 			err = mark_btf_func_reg_size(env, i + 1, sizeof(void *));
