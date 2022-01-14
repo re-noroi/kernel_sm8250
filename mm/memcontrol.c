@@ -6370,6 +6370,8 @@ static int memory_stat_show(struct seq_file *m, void *v)
 	seq_printf(m, "sock %llu\n",
 		   (u64)memcg_page_state(memcg, MEMCG_SOCK) * PAGE_SIZE);
 
+	seq_printf(m, "vmalloc %llu\n",
+		   (u64)memcg_page_state(memcg, MEMCG_VMALLOC) * PAGE_SIZE);
 	seq_printf(m, "shmem %llu\n",
 		   (u64)memcg_page_state(memcg, NR_SHMEM) * PAGE_SIZE);
 	seq_printf(m, "file_mapped %llu\n",
