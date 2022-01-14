@@ -110,6 +110,16 @@ static inline bool btf_is_any_enum(const struct btf_type *t)
 	       BTF_INFO_KIND(t->info) == BTF_KIND_ENUM64;
 }
 
+/* union is only a special case of struct:
+ * all its offsetof(member) == 0
+ */
+static inline bool btf_type_is_struct(const struct btf_type *t)
+{
+	u8 kind = BTF_INFO_KIND(t->info);
+
+	return kind == BTF_KIND_STRUCT || kind == BTF_KIND_UNION;
+}
+
 static inline bool btf_type_is_scalar(const struct btf_type *t)
 {
 	return btf_type_is_int(t) || btf_is_any_enum(t);

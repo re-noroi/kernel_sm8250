@@ -419,7 +419,8 @@ static bool reg_type_may_be_refcounted_or_null(enum bpf_reg_type type)
 {
 	return base_type(type) == PTR_TO_SOCKET ||
 		base_type(type) == PTR_TO_TCP_SOCK ||
-		base_type(type) == PTR_TO_MEM;
+		base_type(type) == PTR_TO_MEM ||
+		base_type(type) == PTR_TO_BTF_ID;
 }
 
 static bool type_is_rdonly_mem(u32 type)
@@ -6534,6 +6535,50 @@ static bool is_kfunc_arg_const_mem_size(const struct btf *btf,
 	return __kfunc_param_match_suffix(btf, arg, "__szk");
 }
 
+static u32 *reg2btf_ids[__BPF_REG_TYPE_MAX] = {
+#ifdef CONFIG_NET
+	[PTR_TO_SOCKET] = &btf_sock_ids[BTF_SOCK_TYPE_SOCK],
+	[PTR_TO_SOCK_COMMON] = &btf_sock_ids[BTF_SOCK_TYPE_SOCK_COMMON],
+	[PTR_TO_TCP_SOCK] = &btf_sock_ids[BTF_SOCK_TYPE_TCP],
+#endif
+};
+
+static int process_kf_arg_ptr_to_btf_id(struct bpf_verifier_env *env,
+					struct bpf_reg_state *reg, u32 regno,
+					const struct btf_type *t, u32 flags)
+{
+	const struct btf_type *pointee;
+	const struct btf *reg_btf;
+	u32 reg_id, ref_id;
+	bool strict = flags & (KF_ACQUIRE | KF_RELEASE);
+
+	if (reg->type == PTR_TO_BTF_ID) {
+		reg_btf = reg->btf;
+		reg_id = reg->btf_id;
+	} else {
+		if (reg->type >= ARRAY_SIZE(reg2btf_ids) || !reg2btf_ids[reg->type])
+			return -EINVAL;
+		reg_btf = btf_vmlinux;
+		reg_id = *reg2btf_ids[reg->type];
+	}
+	if (!reg_btf || !reg_id || !btf_type_by_id(reg_btf, reg_id))
+		return -EINVAL;
+	if ((flags & KF_RELEASE) && !reg->ref_obj_id)
+		return -EINVAL;
+	if (check_func_arg_reg_off(env, reg, regno, ARG_DONTCARE))
+		return -EINVAL;
+	pointee = btf_type_skip_modifiers(btf_vmlinux, t->type, &ref_id);
+	if (!btf_type_is_struct(pointee))
+		return -EINVAL;
+	btf_type_skip_modifiers(reg_btf, reg_id, &reg_id);
+	if (!btf_struct_ids_match(&env->log, reg_btf, reg_id, reg->off,
+				  btf_vmlinux, ref_id, strict)) {
+		verbose(env, "R%d has incompatible kernel function argument type\n", regno);
+		return -EINVAL;
+	}
+	return 0;
+}
+
 static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 {
 	const struct btf_type *t, *func, *func_proto;
@@ -6542,6 +6587,7 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	u32 i, nargs, func_id = insn->imm;
 	bool constant_found = false;
 	const u32 *flags;
+	u32 release_id = 0;
 	int err;
 
 	if (!func_id)
@@ -6551,7 +6597,7 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	func = btf_type_by_id(btf_vmlinux, func_id);
 	func_proto = btf_type_by_id(btf_vmlinux, func->type);
 	flags = btf_kfunc_id_set_contains(btf_vmlinux, env->prog->type, func_id);
-	if (!flags || *flags) {
+	if (!flags || (*flags & ~(KF_ACQUIRE | KF_RELEASE | KF_RET_NULL))) {
 		verbose(env, "calling kernel function %s is not allowed\n",
 			btf_name_by_offset(btf_vmlinux, func->name_off));
 		return -EACCES;
@@ -6564,6 +6610,7 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	for (i = 0; i < nargs; i++) {
 		t = btf_type_skip_modifiers(btf_vmlinux, args[i].type, NULL);
 		if (btf_type_is_ptr(t)) {
+			struct bpf_reg_state *reg = &regs[i + 1];
 			bool size_arg = false;
 
 			if (i + 1 < nargs) {
@@ -6579,7 +6626,22 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 					size_arg = is_kfunc_arg_mem_size(btf_vmlinux, next, len);
 				}
 			}
-			err = btf_check_kfunc_mem_arg(env, btf_vmlinux, t, i + 1, size_arg);
+			if (base_type(reg->type) == PTR_TO_BTF_ID ||
+			    (base_type(reg->type) < ARRAY_SIZE(reg2btf_ids) &&
+			     reg2btf_ids[base_type(reg->type)])) {
+				if (size_arg)
+					return -EINVAL;
+				err = process_kf_arg_ptr_to_btf_id(env, reg, i + 1, t, *flags);
+				if ((*flags & KF_RELEASE) && reg->ref_obj_id) {
+					if (release_id)
+						return -EINVAL;
+					release_id = reg->ref_obj_id;
+				}
+			} else {
+				if ((*flags & KF_RELEASE) && reg->ref_obj_id)
+					return -EINVAL;
+				err = btf_check_kfunc_mem_arg(env, btf_vmlinux, t, i + 1, size_arg);
+			}
 			if (err)
 				return err;
 			err = mark_btf_func_reg_size(env, i + 1, sizeof(void *));
@@ -6594,10 +6656,47 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 		if (err)
 			return err;
 	}
+	if (*flags & KF_RELEASE) {
+		if (!release_id) {
+			verbose(env, "release kernel function requires a referenced argument\n");
+			return -EINVAL;
+		}
+		err = release_reference(env, release_id);
+		if (err)
+			return err;
+	}
 	clear_caller_saved_regs(env, regs);
 
 	/* Check return type */
 	t = btf_type_skip_modifiers(btf_vmlinux, func_proto->type, NULL);
+	if (btf_type_is_ptr(t)) {
+		struct bpf_reg_state *ret = &regs[BPF_REG_0];
+		u32 id;
+
+		t = btf_type_skip_modifiers(btf_vmlinux, t->type, &id);
+		if (!btf_type_is_struct(t))
+			return -EINVAL;
+		mark_reg_known_zero(env, regs, BPF_REG_0);
+		ret->type = PTR_TO_BTF_ID;
+		ret->btf = btf_vmlinux;
+		ret->btf_id = id;
+		if (*flags & KF_RET_NULL) {
+			ret->type |= PTR_MAYBE_NULL;
+			ret->id = ++env->id_gen;
+		}
+		if (*flags & KF_ACQUIRE) {
+			int ref_id = acquire_reference_state(env, env->insn_idx);
+
+			if (ref_id < 0)
+				return ref_id;
+			if (*flags & KF_RET_NULL)
+				ret->id = ref_id;
+			ret->ref_obj_id = ref_id;
+		}
+		return mark_btf_func_reg_size(env, BPF_REG_0, sizeof(void *));
+	}
+	if (*flags & (KF_ACQUIRE | KF_RET_NULL))
+		return -EINVAL;
 	if (btf_type_is_scalar(t) && t->size <= sizeof(u64)) {
 		mark_reg_unknown(env, regs, BPF_REG_0);
 		return mark_btf_func_reg_size(env, BPF_REG_0, t->size);
