@@ -2069,6 +2069,7 @@ static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr,
 
 	if (attr->prog_flags & ~(BPF_F_STRICT_ALIGNMENT |
 				 BPF_F_ANY_ALIGNMENT |
+				 BPF_F_SLEEPABLE |
 				 BPF_F_TEST_STATE_FREQ |
 				 BPF_F_TEST_RND_HI32))
 		return -EINVAL;
@@ -2099,6 +2100,11 @@ static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr,
 	bpf_prog_load_fixup_attach_type(attr);
 	if (bpf_prog_load_check_attach(type, attr->expected_attach_type,
 				       attr->attach_btf_id))
+		return -EINVAL;
+
+	if ((attr->prog_flags & BPF_F_SLEEPABLE) &&
+	    (type != BPF_PROG_TYPE_TRACING ||
+	     attr->expected_attach_type != BPF_TRACE_ITER))
 		return -EINVAL;
 
 	prog = __bpf_prog_alloc(bpf_prog_size(attr->insn_cnt), GFP_USER,
