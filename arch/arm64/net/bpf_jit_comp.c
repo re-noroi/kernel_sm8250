@@ -1512,6 +1512,11 @@ void bpf_jit_free(struct bpf_prog *prog)
 	__bpf_jit_free(prog);
 }
 
+bool bpf_jit_supports_kfunc_call(void)
+{
+	return true;
+}
+
 u64 bpf_jit_alloc_exec_limit(void)
 {
 	return BPF_JIT_REGION_SIZE;
