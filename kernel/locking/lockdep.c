@@ -176,8 +176,9 @@ static struct lock_list list_entries[MAX_LOCKDEP_ENTRIES];
  * get freed - this significantly simplifies the debugging code.
  */
 unsigned long nr_lock_classes;
-static struct lock_class lock_classes[MAX_LOCKDEP_KEYS];
-static DECLARE_BITMAP(lock_classes_in_use, MAX_LOCKDEP_KEYS);
+unsigned long max_lock_class_idx;
+struct lock_class lock_classes[MAX_LOCKDEP_KEYS];
+DECLARE_BITMAP(lock_classes_in_use, MAX_LOCKDEP_KEYS);
 
 static inline struct lock_class *hlock_class(struct held_lock *hlock)
 {
@@ -317,7 +318,7 @@ static inline void lock_release_holdtime(struct held_lock *hlock)
  * never shrinks. The list is only accessed with the lockdep
  * spinlock lock held.
  */
-LIST_HEAD(all_lock_classes);
+static LIST_HEAD(all_lock_classes);
 
 /*
  * The lockdep classes are in a hash-table as well, for fast lookup:
@@ -813,6 +814,7 @@ register_lock_class(struct lockdep_map *lock, unsigned int subclass, int force)
 	struct lockdep_subclass_key *key;
 	struct hlist_head *hash_head;
 	struct lock_class *class;
+	int idx;
 
 	DEBUG_LOCKS_WARN_ON(!irqs_disabled());
 
@@ -877,6 +879,9 @@ register_lock_class(struct lockdep_map *lock, unsigned int subclass, int force)
 	 * Add it to the global list of classes:
 	 */
 	list_add_tail_rcu(&class->lock_entry, &all_lock_classes);
+	idx = class - lock_classes;
+	if (idx > max_lock_class_idx)
+		max_lock_class_idx = idx;
 
 	if (verbose(class)) {
 		graph_unlock();
@@ -4493,6 +4498,8 @@ static void zap_class(struct lock_class *class)
 	RCU_INIT_POINTER(class->key, NULL);
 	RCU_INIT_POINTER(class->name, NULL);
 	__clear_bit(class - lock_classes, lock_classes_in_use);
+	if (max_lock_class_idx && class - lock_classes == max_lock_class_idx)
+		max_lock_class_idx--;
 }
 
 static inline int within(const void *addr, void *start, unsigned long size)
