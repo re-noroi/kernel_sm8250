@@ -10498,7 +10498,7 @@ static struct bpf_test tests[] = {
 			BPF_EXIT_INSN(),
 		},
 		.errstr_unpriv = "R1 has pointer with unsupported alu operation",
-		.errstr = "dereference of modified ctx ptr",
+		.errstr = "negative offset ctx ptr R1 off=-1 disallowed",
 		.result = REJECT,
 		.flags = F_NEEDS_EFFICIENT_UNALIGNED_ACCESS,
 	},
@@ -13184,7 +13184,7 @@ static struct bpf_test tests[] = {
 		},
 		.prog_type = BPF_PROG_TYPE_SCHED_CLS,
 		.result = REJECT,
-		.errstr = "dereference of modified ctx ptr",
+		.errstr = "negative offset ctx ptr R1 off=-612 disallowed",
 	},
 	{
 		"pass modified ctx pointer to helper, 2",
@@ -13197,8 +13197,8 @@ static struct bpf_test tests[] = {
 		},
 		.result_unpriv = REJECT,
 		.result = REJECT,
-		.errstr_unpriv = "dereference of modified ctx ptr",
-		.errstr = "dereference of modified ctx ptr",
+		.errstr_unpriv = "negative offset ctx ptr R1 off=-612 disallowed",
+		.errstr = "negative offset ctx ptr R1 off=-612 disallowed",
 	},
 	{
 		"pass modified ctx pointer to helper, 3",
