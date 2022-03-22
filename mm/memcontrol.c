@@ -2339,6 +2339,7 @@ static DEFINE_MUTEX(percpu_charge_mutex);
 static void drain_obj_stock(struct memcg_stock_pcp *stock);
 static bool obj_stock_flush_required(struct memcg_stock_pcp *stock,
 				     struct mem_cgroup *root_memcg);
+static void memcg_account_kmem(struct mem_cgroup *memcg, int nr_pages);
 
 #else
 static inline void drain_obj_stock(struct memcg_stock_pcp *stock)
@@ -2348,6 +2349,10 @@ static bool obj_stock_flush_required(struct memcg_stock_pcp *stock,
 				     struct mem_cgroup *root_memcg)
 {
 	return false;
+}
+
+static void memcg_account_kmem(struct mem_cgroup *memcg, int nr_pages)
+{
 }
 #endif
 
@@ -2916,6 +2921,14 @@ __always_inline struct obj_cgroup *get_obj_cgroup_from_current(void)
 	return objcg;
 }
 
+static void memcg_account_kmem(struct mem_cgroup *memcg, int nr_pages)
+{
+	mod_memcg_state(memcg, MEMCG_KMEM, nr_pages);
+	/* The v1 limit check already accounts for positive charges. */
+	if (nr_pages < 0 && !cgroup_subsys_on_dfl(memory_cgrp_subsys))
+		page_counter_uncharge(&memcg->kmem, -nr_pages);
+}
+
 /*
  * obj_cgroup_uncharge_pages: uncharge a number of kernel pages from a objcg
  * @objcg: object cgroup to uncharge
@@ -2928,8 +2941,7 @@ static void obj_cgroup_uncharge_pages(struct obj_cgroup *objcg,
 
 	memcg = get_mem_cgroup_from_objcg(objcg);
 
-	if (!cgroup_subsys_on_dfl(memory_cgrp_subsys))
-		page_counter_uncharge(&memcg->kmem, nr_pages);
+	memcg_account_kmem(memcg, -nr_pages);
 	refill_stock(memcg, nr_pages);
 
 	css_put(&memcg->css);
@@ -2972,6 +2984,8 @@ static int obj_cgroup_charge_pages(struct obj_cgroup *objcg, gfp_t gfp,
 		ret = -ENOMEM;
 	}
 out:
+	if (!ret)
+		memcg_account_kmem(memcg, nr_pages);
 	css_put(&memcg->css);
 
 	return ret;
@@ -6360,6 +6374,8 @@ static int memory_stat_show(struct seq_file *m, void *v)
 		   (u64)memcg_page_state(memcg, NR_ANON_MAPPED) * PAGE_SIZE);
 	seq_printf(m, "file %llu\n",
 		   (u64)memcg_page_state(memcg, NR_FILE_PAGES) * PAGE_SIZE);
+	seq_printf(m, "kernel %llu\n",
+		   (u64)memcg_page_state(memcg, MEMCG_KMEM) * PAGE_SIZE);
 	seq_printf(m, "kernel_stack %llu\n",
 		   (u64)memcg_page_state(memcg, NR_KERNEL_STACK_KB) * 1024);
 	seq_printf(m, "slab %llu\n",
@@ -6835,8 +6851,8 @@ static void uncharge_batch(const struct uncharge_gather *ug)
 		page_counter_uncharge(&ug->memcg->memory, ug->nr_memory);
 		if (do_memsw_account())
 			page_counter_uncharge(&ug->memcg->memsw, ug->nr_memory);
-		if (!cgroup_subsys_on_dfl(memory_cgrp_subsys) && ug->nr_kmem)
-			page_counter_uncharge(&ug->memcg->kmem, ug->nr_kmem);
+		if (ug->nr_kmem)
+			memcg_account_kmem(ug->memcg, -ug->nr_kmem);
 		memcg_oom_recover(ug->memcg);
 	}
 
