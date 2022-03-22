@@ -157,7 +157,7 @@ static struct inode *exofs_alloc_inode(struct super_block *sb)
 {
 	struct exofs_i_info *oi;
 
-	oi = kmem_cache_alloc(exofs_inode_cachep, GFP_KERNEL);
+	oi = alloc_inode_sb(sb, exofs_inode_cachep, GFP_KERNEL);
 	if (!oi)
 		return NULL;
 

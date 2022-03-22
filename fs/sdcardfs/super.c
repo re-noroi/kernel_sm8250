@@ -199,7 +199,7 @@ static struct inode *sdcardfs_alloc_inode(struct super_block *sb)
 	struct sdcardfs_inode_info *i;
 	struct sdcardfs_inode_data *d;
 
-	i = kmem_cache_alloc(sdcardfs_inode_cachep, GFP_KERNEL);
+	i = alloc_inode_sb(sb, sdcardfs_inode_cachep, GFP_KERNEL);
 	if (!i)
 		return NULL;
 
