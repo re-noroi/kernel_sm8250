@@ -8,6 +8,8 @@
 
 #define CREATE_TRACE_POINTS
 #include <trace/hooks/vendor_hooks.h>
+#include <linux/tracepoint.h>
+
 #include <trace/hooks/syscall_check.h>
 
 /*
