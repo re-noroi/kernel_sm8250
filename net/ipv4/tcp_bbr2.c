@@ -519,7 +519,7 @@ static void bbr_debug(struct sock *sk, u32 acked,
 	if (sk->sk_state == TCP_SYN_SENT)
 		return;  /* no bbr_init() yet if SYN retransmit -> CA_Loss */
 
-	if (!tp->snd_cwnd || tp->snd_cwnd > bbr_cwnd_warn_val) {
+	if (!tcp_snd_cwnd(tp) || tcp_snd_cwnd(tp) > bbr_cwnd_warn_val) {
 		char addr[INET6_ADDRSTRLEN + 10] = { 0 };
 
 		if (sk->sk_family == AF_INET)
@@ -535,7 +535,7 @@ static void bbr_debug(struct sock *sk, u32 acked,
 			"bw: %u rtt: %u min_rtt: %u "
 			"acked: %u tso_segs: %u "
 			"bw: %d %ld %d pif: %u\n",
-			addr, tp->snd_cwnd,
+			addr, tcp_snd_cwnd(tp),
 			una, inet_csk(sk)->icsk_ca_state,
 			bbr->pacing_gain, bbr->cwnd_gain,
 			bbr_max_bw(sk), (tp->srtt_us >> 3), bbr->min_rtt_us,
@@ -568,7 +568,7 @@ static void bbr_debug(struct sock *sk, u32 acked,
 		 una / 1000, una % 1000, fack - tp->snd_una,
 		 ca_states[inet_csk(sk)->icsk_ca_state],
 		 bbr->debug.undo ? '@' : mode[bbr->mode],
-		 tp->snd_cwnd,
+		 tcp_snd_cwnd(tp),
 		 bbr_extra_acked(sk),	/* br (legacy): extra_acked */
 		 rs->tx_in_flight,	/* cr (legacy): tx_inflight */
 		 rs->rtt_us,
@@ -639,7 +639,7 @@ static void bbr_init_pacing_rate_from_rtt(struct sock *sk)
 	} else {			 /* no RTT sample yet */
 		rtt_us = USEC_PER_MSEC;	 /* use nominal default RTT */
 	}
-	bw = (u64)tp->snd_cwnd * BW_UNIT;
+	bw = (u64)tcp_snd_cwnd(tp) * BW_UNIT;
 	do_div(bw, rtt_us);
 	sk->sk_pacing_rate = bbr_bw_to_pacing_rate(sk, bw, bbr->params.high_gain);
 }
@@ -685,9 +685,9 @@ static void bbr_save_cwnd(struct sock *sk)
 	struct bbr *bbr = inet_csk_ca(sk);
 
 	if (bbr->prev_ca_state < TCP_CA_Recovery && bbr->mode != BBR_PROBE_RTT)
-		bbr->prior_cwnd = tp->snd_cwnd;  /* this cwnd is good enough */
+		bbr->prior_cwnd = tcp_snd_cwnd(tp);  /* this cwnd is good enough */
 	else  /* loss recovery or BBR_PROBE_RTT have temporarily cut cwnd */
-		bbr->prior_cwnd = max(bbr->prior_cwnd, tp->snd_cwnd);
+		bbr->prior_cwnd = max(bbr->prior_cwnd, tcp_snd_cwnd(tp));
 }
 
 static void bbr_cwnd_event(struct sock *sk, enum tcp_ca_event event)
@@ -862,7 +862,7 @@ static void bbr_set_cwnd(struct sock *sk, const struct rate_sample *rs,
 {
 	struct tcp_sock *tp = tcp_sk(sk);
 	struct bbr *bbr = inet_csk_ca(sk);
-	u32 target_cwnd = 0, prev_cwnd = tp->snd_cwnd, max_probe;
+	u32 target_cwnd = 0, prev_cwnd = tcp_snd_cwnd(tp), max_probe;
 
 	if (!acked)
 		goto done;  /* no packet fully ACKed; just apply caps */
@@ -886,18 +886,18 @@ static void bbr_set_cwnd(struct sock *sk, const struct rate_sample *rs,
 
 	/* When growing cwnd, don't grow beyond twice what we just probed. */
 	if (bbr->params.usage_based_cwnd) {
-		max_probe = max(2 * tp->max_packets_out, tp->snd_cwnd);
+		max_probe = max(2 * tp->max_packets_out, tcp_snd_cwnd(tp));
 		cwnd = min(cwnd, max_probe);
 	}
 
 	cwnd = max_t(u32, cwnd, bbr->params.cwnd_min_target);
 done:
-	tp->snd_cwnd = min(cwnd, tp->snd_cwnd_clamp);	/* apply global cap */
+	tcp_snd_cwnd_set(tp, min(cwnd, tp->snd_cwnd_clamp));	/* apply global cap */
 	if (bbr->mode == BBR_PROBE_RTT)  /* drain queue, refresh min_rtt */
-		tp->snd_cwnd = min_t(u32, tp->snd_cwnd, bbr_probe_rtt_cwnd(sk));
+		tcp_snd_cwnd_set(tp, min_t(u32, tcp_snd_cwnd(tp), bbr_probe_rtt_cwnd(sk)));
 
 	dbg->target_cwnd = target_cwnd;
-	dbg->log = (tp->snd_cwnd != prev_cwnd);
+	dbg->log = (tcp_snd_cwnd(tp) != prev_cwnd);
 }
 
 /* Estimate the bandwidth based on how fast packets are delivered */
@@ -991,7 +991,7 @@ static void bbr_update_ack_aggregation(struct sock *sk,
 	bbr->ack_epoch_acked = min_t(u32, 0xFFFFF,
 				   bbr->ack_epoch_acked + rs->acked_sacked);
 	extra_acked = bbr->ack_epoch_acked - expected_acked;
-	extra_acked = min(extra_acked, tp->snd_cwnd);
+	extra_acked = min(extra_acked, tcp_snd_cwnd(tp));
 	if (extra_acked > bbr->extra_acked[bbr->extra_acked_win_idx])
 		bbr->extra_acked[bbr->extra_acked_win_idx] = extra_acked;
 }
@@ -1052,7 +1052,7 @@ static void bbr_check_probe_rtt_done(struct sock *sk)
 		return;
 
 	bbr->probe_rtt_min_stamp = tcp_jiffies32; /* schedule next PROBE_RTT */
-	tp->snd_cwnd = max(tp->snd_cwnd, bbr->prior_cwnd);
+	tcp_snd_cwnd_set(tp, max(tcp_snd_cwnd(tp), bbr->prior_cwnd));
 	bbr_reset_mode(sk);
 }
 
@@ -1165,7 +1165,7 @@ static void bbr1_init(struct sock *sk)
 	struct bbr *bbr = inet_csk_ca(sk);
 	int i;
 
-	WARN_ON_ONCE(tp->snd_cwnd >= bbr_cwnd_warn_val);
+	WARN_ON_ONCE(tcp_snd_cwnd(tp) >= bbr_cwnd_warn_val);
 
 	bbr->initialized = 1;
 	bbr->params.high_gain = min(0x7FF, bbr_high_gain);
@@ -1197,7 +1197,7 @@ static void bbr1_init(struct sock *sk)
 	bbr->debug.target_cwnd = 0;
 	bbr->debug.undo = 0;
 
-	bbr->init_cwnd = min(0x7FU, tp->snd_cwnd);
+	bbr->init_cwnd = min(0x7FU, tcp_snd_cwnd(tp));
 	bbr->prior_cwnd = tp->prior_cwnd;
 	tp->snd_ssthresh = TCP_INFINITE_SSTHRESH;
 	bbr->next_rtt_delivered = 0;
@@ -1304,7 +1304,7 @@ static u32 bbr_target_inflight(struct sock *sk)
 {
 	u32 bdp = bbr_inflight(sk, bbr_bw(sk), BBR_UNIT);
 
-        return min(bdp, tcp_sk(sk)->snd_cwnd);
+	return min(bdp, tcp_snd_cwnd(tcp_sk(sk)));
 }
 
 static bool bbr_is_probing_bandwidth(struct sock *sk)
@@ -1403,7 +1403,7 @@ static void bbr_raise_inflight_hi_slope(struct sock *sk)
 	/* Calculate "slope": packets S/Acked per inflight_hi increment. */
 	growth_this_round = 1 << bbr->bw_probe_up_rounds;
 	bbr->bw_probe_up_rounds = min(bbr->bw_probe_up_rounds + 1, 30);
-	cnt = tp->snd_cwnd / growth_this_round;
+	cnt = tcp_snd_cwnd(tp) / growth_this_round;
 	cnt = max(cnt, 1U);
 	bbr->bw_probe_up_cnt = cnt;
 	bbr->debug.event = 'G';  /* Grow inflight_hi slope */
@@ -1417,7 +1417,7 @@ static void bbr_probe_inflight_hi_upward(struct sock *sk,
 	struct bbr *bbr = inet_csk_ca(sk);
 	u32 delta;
 
-	if (!tp->is_cwnd_limited || tp->snd_cwnd < bbr->inflight_hi)
+	if (!tp->is_cwnd_limited || tcp_snd_cwnd(tp) < bbr->inflight_hi)
 		return;  /* not fully using inflight_hi, so don't grow it */
 
 	/* For each bw_probe_up_cnt pkts exited, increase inflight_hi by 1. */
@@ -1565,10 +1565,10 @@ static u32 bbr_bound_cwnd_for_inflight_model(struct sock *sk,
 	/* Cut cwnd gradually, to allow nearly continuous sending. For every 2
 	 * packets that exit the network (ACKed or lost), cut cwnd by 1 packet.
 	 */
-	if (rs->prior_in_flight > cap && tp->snd_cwnd > cap) {
+	if (rs->prior_in_flight > cap && tcp_snd_cwnd(tp) > cap) {
 		delta = bbr->packets_exited >> 1;
 		bbr->packets_exited = bbr->packets_exited & 1;
-		cap = max(tp->snd_cwnd - delta, cap);
+		cap = max(tcp_snd_cwnd(tp) - delta, cap);
 	}
 	return min(target_cwnd, cap);
 }
@@ -1609,7 +1609,7 @@ static void bbr_adapt_lower_bounds(struct sock *sk,
 			   ((bbr->ecn_alpha * bbr->params.ecn_factor) >>
 			    BBR_SCALE));
 		if (bbr->inflight_lo == ~0U)
-			bbr->inflight_lo = tp->snd_cwnd;
+			bbr->inflight_lo = tcp_snd_cwnd(tp);
 		ecn_inflight_lo = (u64)bbr->inflight_lo * ecn_cut >> BBR_SCALE;
 	} else {
 		ecn_inflight_lo = ~0U;
@@ -1621,7 +1621,7 @@ static void bbr_adapt_lower_bounds(struct sock *sk,
 		if (bbr->bw_lo == ~0U)
 			bbr->bw_lo = bbr_max_bw(sk);
 		if (bbr->inflight_lo == ~0U)
-			bbr->inflight_lo = tp->snd_cwnd;
+			bbr->inflight_lo = tcp_snd_cwnd(tp);
 		beta = bbr->params.beta;
 		bbr->bw_lo =
 			max_t(u32, bbr->bw_latest,
@@ -2145,7 +2145,7 @@ void bbr_main(struct sock *sk, const struct rate_sample *rs)
 	bw = bbr_bw(sk);
 	bbr_set_pacing_rate(sk, bw, bbr->pacing_gain);
 	bbr_set_cwnd(sk, rs, rs->acked_sacked, bw, bbr->cwnd_gain,
-		     tp->snd_cwnd, &dbg);
+		     tcp_snd_cwnd(tp), &dbg);
 	bbr->prev_ca_state = inet_csk(sk)->icsk_ca_state;
 
 	bbr_debug(sk, rs->acked_sacked, rs, &dbg);
@@ -2379,7 +2379,7 @@ static u32 bbr_undo_cwnd(struct sock *sk)
 	bbr->loss_in_round = 0;
 
 	if (!bbr->params.undo)
-		return tp->snd_cwnd;
+		return tcp_snd_cwnd(tp);
 
 	/* Revert to cwnd and other state saved before loss episode. */
 	bbr->bw_lo = max(bbr->bw_lo, bbr->undo_bw_lo);
@@ -2425,7 +2425,7 @@ static void bbr_set_state(struct sock *sk, u8 new_state)
 		   new_state != TCP_CA_Loss) {
 		WARN_ON_ONCE(bbr->prior_cwnd == 0);
 		WARN_ON_ONCE(bbr->prior_cwnd == ~0U);
-		tp->snd_cwnd = max(tp->snd_cwnd, bbr->prior_cwnd);
+		tcp_snd_cwnd_set(tp, max(tcp_snd_cwnd(tp), bbr->prior_cwnd));
 	}
 }
 

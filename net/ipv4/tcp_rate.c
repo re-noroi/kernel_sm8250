@@ -44,7 +44,7 @@ void tcp_set_tx_in_flight(struct sock *sk, struct sk_buff *skb)
 		      "insane in_flight %u cc %s mss %u "
 		      "cwnd %u pif %u %u %u %u\n",
 		      in_flight, inet_csk(sk)->icsk_ca_ops->name,
-		      tp->mss_cache, tp->snd_cwnd,
+		      tp->mss_cache, tcp_snd_cwnd(tp),
 		      tp->packets_out, tp->retrans_out,
 		      tp->sacked_out, tp->lost_out))
 		in_flight = TCPCB_IN_FLIGHT_MAX;
@@ -217,7 +217,7 @@ void tcp_rate_check_app_limited(struct sock *sk)
 	    /* Nothing in sending host's qdisc queues or NIC tx queue. */
 	    sk_wmem_alloc_get(sk) < SKB_TRUESIZE(1) &&
 	    /* We are not limited by CWND. */
-	    tcp_packets_in_flight(tp) < tp->snd_cwnd &&
+	    tcp_packets_in_flight(tp) < tcp_snd_cwnd(tp) &&
 	    /* All lost packets have been retransmitted. */
 	    tp->lost_out <= tp->retrans_out)
 		tp->app_limited =

@@ -76,20 +76,6 @@
 #define tcp_jiffies32 ((u32)jiffies)
 #endif
 
-#ifndef tcp_snd_cwnd
-static inline u32 tcp_snd_cwnd(const struct tcp_sock *tp)
-{
-	return tp->snd_cwnd;
-}
-#endif
-
-#ifndef tcp_snd_cwnd_set
-static inline void tcp_snd_cwnd_set(struct tcp_sock *tp, u32 val)
-{
-	tp->snd_cwnd = val;
-}
-#endif
-
 #ifndef GSO_LEGACY_MAX_SIZE
 #define GSO_LEGACY_MAX_SIZE GSO_MAX_SIZE
 #endif
@@ -1057,7 +1043,7 @@ static u32 bbr_target_inflight(struct sock *sk)
 {
 	u32 bdp = bbr_inflight(sk, bbr_bw(sk), BBR_UNIT);
 
-	return min(bdp, tcp_sk(sk)->snd_cwnd);
+	return min(bdp, tcp_snd_cwnd(tcp_sk(sk)));
 }
 
 static bool bbr_is_probing_bandwidth(struct sock *sk)
