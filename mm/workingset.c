@@ -304,7 +304,7 @@ void workingset_refault(struct page *page, void *shadow)
 
 	inc_lruvec_state(lruvec, WORKINGSET_REFAULT);
 
-	mem_cgroup_flush_stats();
+	mem_cgroup_flush_stats_delayed();
 	active_file = lruvec_lru_size(lruvec, LRU_ACTIVE_FILE, MAX_NR_ZONES);
 
 	/*
