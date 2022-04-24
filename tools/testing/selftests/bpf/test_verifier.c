@@ -13646,7 +13646,7 @@ static struct bpf_test tests[] = {
 		},
 		.prog_type = BPF_PROG_TYPE_SCHED_CLS,
 		.result = REJECT,
-		.errstr = "reference has not been acquired before",
+		.errstr = "R1 must be referenced when passed to release function",
 	},
 	{
 		"bpf_sk_release(bpf_sk_fullsock(skb->sk))",
@@ -13665,7 +13665,7 @@ static struct bpf_test tests[] = {
 		},
 		.prog_type = BPF_PROG_TYPE_SCHED_CLS,
 		.result = REJECT,
-		.errstr = "reference has not been acquired before",
+		.errstr = "R1 must be referenced when passed to release function",
 	},
 	{
 		"reference tracking: use ptr from bpf_sk_fullsock() after release",
