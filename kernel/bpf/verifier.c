@@ -501,6 +501,8 @@ static const char *reg_type_str(struct bpf_verifier_env *env,
 		strscpy(prefix, "rdonly_", sizeof(prefix));
 	if (type & MEM_RINGBUF)
 		strscpy(prefix, "ringbuf_", sizeof(prefix));
+	if (type & PTR_UNTRUSTED)
+		strscpy(prefix, "untrusted_", sizeof(prefix));
 
 	snprintf(env->tmp_str_buf, TMP_STR_BUF_LEN, "%s%s%s",
 		 prefix, str[base_type(type)], postfix);
@@ -3856,6 +3858,12 @@ static int check_ptr_to_btf_access(struct bpf_verifier_env *env,
 	ret = btf_struct_access(&env->log, reg, off, size, atype, &btf_id, &flag);
 	if (ret < 0)
 		return ret;
+	/* If this is an untrusted pointer, all pointers formed by walking it
+	 * also inherit the untrusted flag.
+	 */
+	if (type_flag(reg->type) & PTR_UNTRUSTED)
+		flag |= PTR_UNTRUSTED;
+
 	if (atype == BPF_READ && value_regno >= 0)
 		mark_btf_ld_reg(env, regs, value_regno, ret, reg->btf, btf_id, flag);
 	return 0;
@@ -10766,7 +10774,7 @@ static int convert_ctx_accesses(struct bpf_verifier_env *env)
 		if (!ctx_access)
 			continue;
 
-		switch (env->insn_aux_data[i + delta].ptr_type) {
+		switch ((int)env->insn_aux_data[i + delta].ptr_type) {
 		case PTR_TO_CTX:
 			if (!ops->convert_ctx_access)
 				continue;
@@ -10784,6 +10792,7 @@ static int convert_ctx_accesses(struct bpf_verifier_env *env)
 #endif
 #endif
 		case PTR_TO_BTF_ID:
+		case PTR_TO_BTF_ID | PTR_UNTRUSTED:
 			if (type == BPF_WRITE) {
 				verbose(env, "Writes through BTF pointers are not allowed\n");
 				return -EINVAL;
