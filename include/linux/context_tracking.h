@@ -12,8 +12,8 @@
 extern void context_tracking_cpu_set(int cpu);
 
 /* Called with interrupts disabled.  */
-extern void __context_tracking_enter(enum ctx_state state);
-extern void __context_tracking_exit(enum ctx_state state);
+extern void __ct_user_enter(enum ctx_state state);
+extern void __ct_user_exit(enum ctx_state state);
 
 extern void context_tracking_enter(enum ctx_state state);
 extern void context_tracking_exit(enum ctx_state state);
@@ -36,13 +36,13 @@ static inline void user_exit(void)
 static inline void user_enter_irqoff(void)
 {
 	if (context_tracking_is_enabled())
-		__context_tracking_enter(CONTEXT_USER);
+		__ct_user_enter(CONTEXT_USER);
 
 }
 static inline void user_exit_irqoff(void)
 {
 	if (context_tracking_is_enabled())
-		__context_tracking_exit(CONTEXT_USER);
+		__ct_user_exit(CONTEXT_USER);
 }
 
 static inline enum ctx_state exception_enter(void)
@@ -66,7 +66,6 @@ static inline void exception_exit(enum ctx_state prev_ctx)
 			context_tracking_enter(prev_ctx);
 	}
 }
-
 
 /**
  * ct_state() - return the current context tracking state if known
