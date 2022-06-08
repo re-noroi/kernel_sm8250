@@ -6,6 +6,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/context_tracking.h>
 #include <linux/cpuidle.h>
 #include <linux/module.h>
 #include <asm/cpuidle.h>
