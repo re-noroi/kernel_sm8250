@@ -36,12 +36,7 @@ static inline bool context_tracking_cpu_is_enabled(void)
 	return __this_cpu_read(context_tracking.active);
 }
 
-static inline bool context_tracking_in_user(void)
-{
-	return __this_cpu_read(context_tracking.state) == CONTEXT_USER;
-}
 #else
-static __always_inline bool context_tracking_in_user(void) { return false; }
 static __always_inline bool context_tracking_active(void) { return false; }
 static __always_inline bool context_tracking_is_enabled(void) { return false; }
 static __always_inline bool context_tracking_cpu_is_enabled(void) { return false; }
