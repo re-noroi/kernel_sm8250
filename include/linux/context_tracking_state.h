@@ -22,7 +22,7 @@ struct context_tracking {
 	} state;
 };
 
-#ifdef CONFIG_CONTEXT_TRACKING
+#ifdef CONFIG_CONTEXT_TRACKING_USER
 extern struct static_key_false context_tracking_enabled;
 DECLARE_PER_CPU(struct context_tracking, context_tracking);
 
@@ -40,6 +40,6 @@ static inline bool context_tracking_cpu_is_enabled(void)
 static __always_inline bool context_tracking_active(void) { return false; }
 static __always_inline bool context_tracking_is_enabled(void) { return false; }
 static __always_inline bool context_tracking_cpu_is_enabled(void) { return false; }
-#endif /* CONFIG_CONTEXT_TRACKING */
+#endif /* CONFIG_CONTEXT_TRACKING_USER */
 
 #endif

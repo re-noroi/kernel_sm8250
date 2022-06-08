@@ -4807,7 +4807,7 @@ void __sched schedule_idle(void)
 	} while (need_resched());
 }
 
-#ifdef CONFIG_CONTEXT_TRACKING
+#ifdef CONFIG_CONTEXT_TRACKING_USER
 asmlinkage __visible void __sched schedule_user(void)
 {
 	/*
