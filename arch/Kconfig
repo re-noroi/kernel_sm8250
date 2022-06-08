@@ -665,7 +665,7 @@ config HAVE_CONTEXT_TRACKING_USER
 	  Syscalls need to be wrapped inside user_exit()-user_enter() through
 	  the slow path using TIF_NOHZ flag. Exceptions handlers must be
 	  wrapped as well. Irqs are already protected inside
-	  rcu_irq_enter/rcu_irq_exit() but preemption or signal handling on
+	  ct_irq_enter/ct_irq_exit() but preemption or signal handling on
 	  irq exit still need to be protected.
 
 config HAVE_VIRT_CPU_ACCOUNTING
