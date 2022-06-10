@@ -197,13 +197,11 @@ static int mcontinue_atomic_pte(struct mm_struct *dst_mm,
 	struct page *page;
 	int ret;
 
-	ret = shmem_getpage(inode, pgoff, &page, SGP_READ);
+	ret = shmem_getpage(inode, pgoff, &page, SGP_NOALLOC);
+	if (ret == -ENOENT)
+		ret = -EFAULT;
 	if (ret)
 		goto out;
-	if (!page) {
-		ret = -EFAULT;
-		goto out;
-	}
 
 	ret = mfill_atomic_install_pte(dst_mm, dst_pmd, dst_vma, dst_addr,
 				       page, false);
