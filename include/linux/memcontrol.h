@@ -1568,6 +1568,7 @@ static inline int memcg_kmem_id(struct mem_cgroup *memcg)
 }
 
 struct mem_cgroup *mem_cgroup_from_obj(void *p);
+struct mem_cgroup *mem_cgroup_from_slab_obj(void *p);
 
 #else
 static inline bool mem_cgroup_kmem_disabled(void)
@@ -1613,6 +1614,11 @@ static inline int memcg_kmem_id(struct mem_cgroup *memcg)
 static inline struct mem_cgroup *mem_cgroup_from_obj(void *p)
 {
        return NULL;
+}
+
+static inline struct mem_cgroup *mem_cgroup_from_slab_obj(void *p)
+{
+	return NULL;
 }
 
 #endif /* CONFIG_MEMCG_KMEM */
