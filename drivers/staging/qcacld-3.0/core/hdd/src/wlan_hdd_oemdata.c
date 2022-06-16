@@ -1172,6 +1172,7 @@ void hdd_oem_event_handler_cb(const struct oem_data *oem_event_data,
 		oem_data->data = qdf_mem_malloc(oem_data->data_len);
 		if (!oem_data->data) {
 			hdd_err("Memory allocation failure");
+			osif_request_put(request);
 			return;
 		}
 		qdf_mem_copy(oem_data->data, oem_event_data->data,
