@@ -3615,7 +3615,7 @@ static int memcg_online_kmem(struct mem_cgroup *memcg)
 	struct obj_cgroup *objcg;
 	int memcg_id;
 
-	if (cgroup_memory_nokmem)
+	if (mem_cgroup_kmem_disabled())
 		return 0;
 
 	BUG_ON(memcg->kmemcg_id >= 0);
