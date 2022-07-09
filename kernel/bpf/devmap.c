@@ -549,7 +549,7 @@ static struct bpf_dtab_netdev *__dev_map_alloc_node(struct net *net,
 						    u32 ifindex,
 						    unsigned int idx)
 {
-	gfp_t gfp = GFP_ATOMIC | __GFP_NOWARN;
+	gfp_t gfp = GFP_NOWAIT | __GFP_NOWARN;
 	struct bpf_dtab_netdev *dev;
 	struct xdp_bulk_queue *bq;
 	int cpu;
