@@ -113,7 +113,7 @@ struct bpf_map {
 	struct btf *btf;
 	struct bpf_map_memory memory;
 #ifdef CONFIG_MEMCG_KMEM
-	struct mem_cgroup *memcg;
+	struct obj_cgroup *objcg;
 #endif
 	bool unpriv_array;
 	bool frozen; /* write-once; write-protected by freeze_mutex */
