@@ -6563,8 +6563,10 @@ static int process_kf_arg_ptr_to_btf_id(struct bpf_verifier_env *env,
 	}
 	if (!reg_btf || !reg_id || !btf_type_by_id(reg_btf, reg_id))
 		return -EINVAL;
-	if ((flags & KF_RELEASE) && !reg->ref_obj_id)
+	if ((flags & (KF_TRUSTED_ARGS | KF_RELEASE)) && !reg->ref_obj_id) {
+		verbose(env, "R%d must be referenced\n", regno);
 		return -EINVAL;
+	}
 	if (check_func_arg_reg_off(env, reg, regno, ARG_DONTCARE))
 		return -EINVAL;
 	pointee = btf_type_skip_modifiers(btf_vmlinux, t->type, &ref_id);
@@ -6597,7 +6599,7 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	func = btf_type_by_id(btf_vmlinux, func_id);
 	func_proto = btf_type_by_id(btf_vmlinux, func->type);
 	flags = btf_kfunc_id_set_contains(btf_vmlinux, env->prog->type, func_id);
-	if (!flags || (*flags & ~(KF_ACQUIRE | KF_RELEASE | KF_RET_NULL))) {
+	if (!flags || (*flags & ~(KF_ACQUIRE | KF_RELEASE | KF_RET_NULL | KF_TRUSTED_ARGS))) {
 		verbose(env, "calling kernel function %s is not allowed\n",
 			btf_name_by_offset(btf_vmlinux, func->name_off));
 		return -EACCES;
@@ -6612,6 +6614,10 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 		if (btf_type_is_ptr(t)) {
 			struct bpf_reg_state *reg = &regs[i + 1];
 			bool size_arg = false;
+
+			if ((*flags & (KF_TRUSTED_ARGS | KF_RELEASE)) &&
+			    (type_may_be_null(reg->type) || register_is_null(reg)))
+				return -EINVAL;
 
 			if (i + 1 < nargs) {
 				const struct btf_param *next = &args[i + 1];
