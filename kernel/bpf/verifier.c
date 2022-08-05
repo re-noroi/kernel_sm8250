@@ -6619,10 +6619,17 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	func = btf_type_by_id(btf_vmlinux, func_id);
 	func_proto = btf_type_by_id(btf_vmlinux, func->type);
 	flags = btf_kfunc_id_set_contains(btf_vmlinux, env->prog->type, func_id);
-	if (!flags || (*flags & ~(KF_ACQUIRE | KF_RELEASE | KF_RET_NULL | KF_TRUSTED_ARGS))) {
+	if (!flags || (*flags & ~(KF_ACQUIRE | KF_RELEASE | KF_RET_NULL |
+				 KF_TRUSTED_ARGS | KF_SLEEPABLE))) {
 		verbose(env, "calling kernel function %s is not allowed\n",
 			btf_name_by_offset(btf_vmlinux, func->name_off));
 		return -EACCES;
+	}
+
+	if ((*flags & KF_SLEEPABLE) && !bpf_prog_runtime(env->prog->aux)->sleepable) {
+		verbose(env, "program must be sleepable to call sleepable kfunc %s\n",
+			btf_name_by_offset(btf_vmlinux, func->name_off));
+		return -EINVAL;
 	}
 
 	nargs = BTF_INFO_VLEN(func_proto->info);
