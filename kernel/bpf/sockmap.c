@@ -1590,7 +1590,7 @@ static void smap_start_sock(struct smap_psock *psock, struct sock *sk)
 static void sock_map_remove_complete(struct bpf_stab *stab)
 {
 	bpf_map_area_free(stab->sock_map);
-	kfree(stab);
+	bpf_map_area_free(stab);
 }
 
 static void smap_gc_work(struct work_struct *w)
@@ -1682,7 +1682,7 @@ static struct bpf_map *sock_map_alloc(union bpf_attr *attr)
 	if (err && err != -EEXIST)
 		return ERR_PTR(err);
 
-	stab = kzalloc(sizeof(*stab), GFP_USER | __GFP_NOWARN | __GFP_ACCOUNT);
+	stab = bpf_map_area_alloc(sizeof(*stab), NUMA_NO_NODE);
 	if (!stab)
 		return ERR_PTR(-ENOMEM);
 
@@ -1706,7 +1706,7 @@ static struct bpf_map *sock_map_alloc(union bpf_attr *attr)
 free_charge:
 	bpf_map_charge_finish(&stab->map.memory);
 free_stab:
-	kfree(stab);
+	bpf_map_area_free(stab);
 	return ERR_PTR(err);
 }
 
@@ -2201,7 +2201,7 @@ static struct bpf_map *sock_hash_alloc(union bpf_attr *attr)
 	if (err && err != -EEXIST)
 		return ERR_PTR(err);
 
-	htab = kzalloc(sizeof(*htab), GFP_USER | __GFP_NOWARN | __GFP_ACCOUNT);
+	htab = bpf_map_area_alloc(sizeof(*htab), NUMA_NO_NODE);
 	if (!htab)
 		return ERR_PTR(-ENOMEM);
 
@@ -2238,7 +2238,7 @@ static struct bpf_map *sock_hash_alloc(union bpf_attr *attr)
 free_charge:
 	bpf_map_charge_finish(&htab->map.memory);
 free_htab:
-	kfree(htab);
+	bpf_map_area_free(htab);
 	return ERR_PTR(err);
 }
 
@@ -2248,7 +2248,7 @@ static void __bpf_htab_free(struct rcu_head *rcu)
 
 	htab = container_of(rcu, struct bpf_htab, rcu);
 	bpf_map_area_free(htab->buckets);
-	kfree(htab);
+	bpf_map_area_free(htab);
 }
 
 static void sock_hash_free(struct bpf_map *map)
