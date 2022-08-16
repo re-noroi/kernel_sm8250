@@ -51,6 +51,7 @@ void cam_req_mgr_core_link_reset(struct cam_req_mgr_core_link *link)
 	link->sof_timestamp = 0;
 	link->prev_sof_timestamp = 0;
 	link->last_applied_jiffies = 0;
+	link->is_sending_req = false;
 }
 
 void cam_req_mgr_handle_core_shutdown(void)
@@ -1331,8 +1332,8 @@ static int __cam_req_mgr_check_sync_req_is_ready(
 				"sync link %x too quickly, skip next frame of sync link",
 				sync_link->link_hdl);
 			link->sync_link_sof_skip = true;
-		} else if (sync_link->req.in_q->slot[sync_slot_idx].status !=
-			CRM_SLOT_STATUS_REQ_APPLIED) {
+		} else if ((sync_link->req.in_q->slot[sync_slot_idx].status !=
+			CRM_SLOT_STATUS_REQ_APPLIED) && !sync_link->is_sending_req) {
 			CAM_DBG(CAM_CRM,
 				"link %x other not applied", link->link_hdl);
 			return -EAGAIN;
@@ -1581,11 +1582,14 @@ static int __cam_req_mgr_process_req(struct cam_req_mgr_core_link *link,
 			goto error;
 		}
 	}
+	link->is_sending_req = true;
+	mutex_unlock(&session->lock);
 
 	rc = __cam_req_mgr_send_req(link, link->req.in_q, trigger, &dev);
 	if (rc < 0) {
 		/* Apply req failed retry at next sof */
 		slot->status = CRM_SLOT_STATUS_REQ_PENDING;
+		link->is_sending_req = false;
 
 		if (jiffies_to_msecs(jiffies - link->last_applied_jiffies) >
 			MINIMUM_WORKQUEUE_SCHED_TIME_IN_MS)
@@ -1656,6 +1660,7 @@ static int __cam_req_mgr_process_req(struct cam_req_mgr_core_link *link,
 			__cam_req_mgr_reset_req_slot(link, idx);
 			link->open_req_cnt--;
 		}
+		link->is_sending_req = false;
 	}
 
 	/*
@@ -1668,7 +1673,6 @@ static int __cam_req_mgr_process_req(struct cam_req_mgr_core_link *link,
 	if (trigger == CAM_TRIGGER_POINT_SOF)
 		link->last_applied_jiffies = jiffies;
 
-	mutex_unlock(&session->lock);
 	return rc;
 error:
 	mutex_unlock(&session->lock);
@@ -2090,6 +2094,7 @@ static struct cam_req_mgr_core_link *__cam_req_mgr_reserve_link(
 	in_q->num_slots = 0;
 	link->state = CAM_CRM_LINK_STATE_IDLE;
 	link->parent = (void *)session;
+	link->is_sending_req = false;
 	link->sync_link = NULL;
 	mutex_unlock(&link->lock);
 
