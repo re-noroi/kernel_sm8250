@@ -738,7 +738,7 @@ pure_initcall(bpf_jit_charge_init);
 
 static int bpf_jit_charge_modmem(u32 size)
 {
-	if (atomic_long_add_return(size, &bpf_jit_current) > bpf_jit_limit) {
+	if (atomic_long_add_return(size, &bpf_jit_current) > READ_ONCE(bpf_jit_limit)) {
 		if (!capable(CAP_SYS_ADMIN)) {
 			atomic_long_sub(size, &bpf_jit_current);
 			return -EPERM;
