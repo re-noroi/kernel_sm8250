@@ -1179,8 +1179,10 @@ static void setup_pebs_sample_data(struct perf_event *event,
 	/*
 	 * Use latency for weight (only avail with PEBS-LL)
 	 */
-	if (fll && (sample_type & PERF_SAMPLE_WEIGHT))
+	if (fll && (sample_type & PERF_SAMPLE_WEIGHT)) {
 		data->weight = pebs->lat;
+		data->sample_flags |= PERF_SAMPLE_WEIGHT;
+	}
 
 	/*
 	 * data.data_src encodes the data source
@@ -1282,8 +1284,10 @@ static void setup_pebs_sample_data(struct perf_event *event,
 
 	if (x86_pmu.intel_cap.pebs_format >= 2) {
 		/* Only set the TSX weight when no memory weight. */
-		if ((sample_type & PERF_SAMPLE_WEIGHT) && !fll)
+		if ((sample_type & PERF_SAMPLE_WEIGHT) && !fll) {
 			data->weight = intel_hsw_weight(pebs);
+			data->sample_flags |= PERF_SAMPLE_WEIGHT;
+		}
 
 		if (sample_type & PERF_SAMPLE_TRANSACTION)
 			data->txn = intel_hsw_transaction(pebs);
