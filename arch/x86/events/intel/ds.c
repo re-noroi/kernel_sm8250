@@ -1196,6 +1196,7 @@ static void setup_pebs_sample_data(struct perf_event *event,
 		else if (fst)
 			val = precise_store_data(pebs->dse);
 		data->data_src.val = val;
+		data->sample_flags |= PERF_SAMPLE_DATA_SRC;
 	}
 
 	/*
