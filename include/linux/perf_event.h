@@ -986,7 +986,6 @@ static inline void perf_sample_data_init(struct perf_sample_data *data,
 	data->addr = addr;
 	data->raw  = NULL;
 	data->period = period;
-	data->txn = 0;
 }
 
 extern void perf_output_sample(struct perf_output_handle *handle,

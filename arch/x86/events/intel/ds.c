@@ -1290,8 +1290,10 @@ static void setup_pebs_sample_data(struct perf_event *event,
 			data->sample_flags |= PERF_SAMPLE_WEIGHT;
 		}
 
-		if (sample_type & PERF_SAMPLE_TRANSACTION)
+		if (sample_type & PERF_SAMPLE_TRANSACTION) {
 			data->txn = intel_hsw_transaction(pebs);
+			data->sample_flags |= PERF_SAMPLE_TRANSACTION;
+		}
 	}
 
 	/*
