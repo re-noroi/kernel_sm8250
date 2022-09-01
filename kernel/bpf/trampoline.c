@@ -557,7 +557,7 @@ u64 notrace __bpf_prog_enter(struct bpf_prog *prog)
 {
 	rcu_read_lock();
 	migrate_disable();
-	if (unlikely(__this_cpu_inc_return(*(prog->active)) != 1)) {
+	if (unlikely(this_cpu_inc_return(*prog->active) != 1)) {
 		inc_misses_counter(prog);
 		return 0;
 	}
@@ -581,7 +581,7 @@ void notrace __bpf_prog_exit(struct bpf_prog *prog, u64 start)
 	__releases(RCU)
 {
 	update_prog_stats(prog, start);
-	__this_cpu_dec(*(prog->active));
+	this_cpu_dec(*prog->active);
 	migrate_enable();
 	rcu_read_unlock();
 }
@@ -591,7 +591,7 @@ u64 notrace __bpf_prog_enter_sleepable(struct bpf_prog *prog)
 	rcu_read_lock_trace();
 	migrate_disable();
 	might_fault();
-	if (unlikely(__this_cpu_inc_return(*(prog->active)) != 1)) {
+	if (unlikely(this_cpu_inc_return(*prog->active) != 1)) {
 		inc_misses_counter(prog);
 		return 0;
 	}
@@ -601,7 +601,7 @@ u64 notrace __bpf_prog_enter_sleepable(struct bpf_prog *prog)
 void notrace __bpf_prog_exit_sleepable(struct bpf_prog *prog, u64 start)
 {
 	update_prog_stats(prog, start);
-	__this_cpu_dec(*(prog->active));
+	this_cpu_dec(*prog->active);
 	migrate_enable();
 	rcu_read_unlock_trace();
 }
