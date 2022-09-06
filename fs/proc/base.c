@@ -2232,8 +2232,10 @@ proc_map_files_readdir(struct file *file, struct dir_context *ctx)
 			mmput(mm);
 			goto out_put_task;
 		}
-		for (i = 0, vma = mm->mmap, pos = 2; vma;
-				vma = vma->vm_next) {
+		i = 0;
+		pos = 2;
+		vma_iter_init(&vmi, mm, 0);
+		for_each_vma(vmi, vma) {
 			if (!vma->vm_file)
 				continue;
 			if (++pos <= ctx->pos)

@@ -1244,9 +1244,13 @@ static ssize_t clear_refs_write(struct file *file, const char __user *buf,
 					up_write(&mm->mmap_sem);
 					goto out_mm;
 				}
-				for (vma = mm->mmap; vma; vma = vma->vm_next) {
-					vma->vm_flags &= ~VM_SOFTDIRTY;
-					vma_set_page_prot(vma);
+				{
+					VMA_ITERATOR(vmi, mm, 0);
+
+					for_each_vma(vmi, vma) {
+						vma->vm_flags &= ~VM_SOFTDIRTY;
+						vma_set_page_prot(vma);
+					}
 				}
 				downgrade_write(&mm->mmap_sem);
 				break;
