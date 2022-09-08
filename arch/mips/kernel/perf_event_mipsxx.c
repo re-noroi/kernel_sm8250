@@ -741,7 +741,7 @@ static void handle_associated_event(struct cpu_hw_events *cpuc,
 	struct hw_perf_event *hwc = &event->hw;
 
 	mipspmu_event_update(event, hwc, idx);
-	data->period = event->hw.last_period;
+	perf_sample_data_init(data, 0, event->hw.last_period);
 	if (!mipspmu_event_set_period(event, hwc, idx))
 		return;
 
@@ -1401,8 +1401,6 @@ static int mipsxx_pmu_handle_shared_irq(void)
 #endif
 
 	regs = get_irq_regs();
-
-	perf_sample_data_init(&data, 0, 0);
 
 	switch (counters) {
 #define HANDLE_COUNTER(n)						\
