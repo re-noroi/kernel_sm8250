@@ -984,6 +984,8 @@ static inline void perf_sample_data_init(struct perf_sample_data *data,
 	/* remaining struct members initialized in perf_prepare_sample() */
 	data->sample_flags = 0;
 	data->addr = addr;
+	if (addr)
+		data->sample_flags |= PERF_SAMPLE_ADDR;
 	data->raw  = NULL;
 	data->period = period;
 }
