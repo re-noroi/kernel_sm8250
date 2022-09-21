@@ -6792,10 +6792,10 @@ void perf_prepare_sample(struct perf_event_header *header,
 	}
 
 	if (sample_type & PERF_SAMPLE_RAW) {
-		struct perf_raw_record *raw = data->raw;
 		int size;
 
-		if (raw) {
+		if (data->sample_flags & PERF_SAMPLE_RAW) {
+			struct perf_raw_record *raw = data->raw;
 			struct perf_raw_frag *frag = &raw->frag;
 			u32 sum = 0;
 
@@ -6810,6 +6810,7 @@ void perf_prepare_sample(struct perf_event_header *header,
 			raw->size = size - sizeof(u32);
 			frag->pad = raw->size - sum;
 		} else {
+			data->raw = NULL;
 			size = sizeof(u64);
 		}
 
@@ -8735,6 +8736,7 @@ void perf_tp_event(u16 event_type, u64 count, void *record, int entry_size,
 	hlist_for_each_entry_rcu(event, head, hlist_entry) {
 		perf_sample_data_init(&data, 0, 0);
 		data.raw = &raw;
+		data.sample_flags |= PERF_SAMPLE_RAW;
 		if (perf_tp_event_match(event, &data, regs))
 			perf_swevent_event(event, count, &data, regs);
 	}
@@ -8761,6 +8763,7 @@ void perf_tp_event(u16 event_type, u64 count, void *record, int entry_size,
 				continue;
 			perf_sample_data_init(&data, 0, 0);
 			data.raw = &raw;
+			data.sample_flags |= PERF_SAMPLE_RAW;
 			if (perf_tp_event_match(event, &data, regs))
 				perf_swevent_event(event, count, &data, regs);
 		}
