@@ -1824,12 +1824,10 @@ void check_preempt_curr(struct rq *rq, struct task_struct *p, int flags)
 #ifdef CONFIG_SMP
 
 static void
-__do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask,
-		      u32 flags);
+__do_set_cpus_allowed(struct task_struct *p, struct affinity_context *ctx);
 
 static int __set_cpus_allowed_ptr(struct task_struct *p,
-				  const struct cpumask *new_mask,
-				  const struct cpumask *user_mask, u32 flags);
+				  struct affinity_context *ctx);
 
 static void migrate_disable_switch(struct rq *rq, struct task_struct *p)
 {
@@ -1843,7 +1841,10 @@ static void migrate_disable_switch(struct rq *rq, struct task_struct *p)
 
 	rq = task_rq_lock(p, &rf);
 	update_rq_clock(rq);
-	__do_set_cpus_allowed(p, cpumask_of(rq->cpu), SCA_MIGRATE_DISABLE);
+	__do_set_cpus_allowed(p, &(struct affinity_context) {
+		.new_mask = cpumask_of(rq->cpu),
+		.flags = SCA_MIGRATE_DISABLE,
+	});
 	task_rq_unlock(rq, p, &rf);
 }
 
@@ -1881,8 +1882,10 @@ void migrate_enable(void)
 	 */
 	preempt_disable();
 	if (p->cpus_ptr != &p->cpus_allowed)
-		__set_cpus_allowed_ptr(p, &p->cpus_allowed, NULL,
-				       SCA_MIGRATE_ENABLE);
+		__set_cpus_allowed_ptr(p, &(struct affinity_context) {
+			.new_mask = &p->cpus_allowed,
+			.flags = SCA_MIGRATE_ENABLE,
+		});
 	/*
 	 * Mustn't clear migration_disabled() until cpus_ptr points back at the
 	 * regular cpus_allowed, otherwise things that race (eg.
@@ -2205,9 +2208,11 @@ void queue_push_task(struct rq *rq, struct task_struct *p)
  * actually call this function.
  */
 void set_cpus_allowed_common(struct task_struct *p,
-			     const struct cpumask *new_mask, u32 flags)
+			     struct affinity_context *ctx)
 {
-	if (flags & (SCA_MIGRATE_ENABLE | SCA_MIGRATE_DISABLE)) {
+	const struct cpumask *new_mask = ctx->new_mask;
+
+	if (ctx->flags & (SCA_MIGRATE_ENABLE | SCA_MIGRATE_DISABLE)) {
 		p->cpus_ptr = new_mask;
 		return;
 	}
@@ -2217,8 +2222,7 @@ void set_cpus_allowed_common(struct task_struct *p,
 }
 
 static void
-__do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask,
-		      u32 flags)
+__do_set_cpus_allowed(struct task_struct *p, struct affinity_context *ctx)
 {
 	struct rq *rq = task_rq(p);
 	bool queued, running;
@@ -2234,7 +2238,7 @@ __do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask,
 	if (running)
 		put_prev_task(rq, p);
 
-	p->sched_class->set_cpus_allowed(p, new_mask, flags);
+	p->sched_class->set_cpus_allowed(p, ctx);
 
 	if (queued)
 		enqueue_task(rq, p, ENQUEUE_RESTORE | ENQUEUE_NOCLOCK);
@@ -2244,7 +2248,9 @@ __do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask,
 
 void do_set_cpus_allowed_locked(struct task_struct *p, const struct cpumask *new_mask)
 {
-	__do_set_cpus_allowed(p, new_mask, 0);
+	struct affinity_context ac = { .new_mask = new_mask };
+
+	__do_set_cpus_allowed(p, &ac);
 }
 
 void do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask)
@@ -2490,10 +2496,11 @@ static void save_user_cpus(struct task_struct *p, const struct cpumask *mask)
  * call is not atomic; no spinlocks may be held.
  */
 static int __set_cpus_allowed_ptr(struct task_struct *p,
-				  const struct cpumask *new_mask,
-				  const struct cpumask *user_mask, u32 flags)
+				  struct affinity_context *ctx)
 {
 	const struct cpumask *cpu_valid_mask = cpu_active_mask;
+	const struct cpumask *new_mask = ctx->new_mask;
+	unsigned int flags = ctx->flags;
 	unsigned int dest_cpu;
 	struct rq_flags rf;
 	struct rq *rq;
@@ -2542,7 +2549,7 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 				  (!p->migration_pending && !is_migration_disabled(p) &&
 				   !task_on_rq_queued(p) &&
 				   READ_ONCE(p->state) != TASK_WAKING))) {
-			save_user_cpus(p, user_mask);
+			save_user_cpus(p, ctx->user_mask);
 			goto out;
 		}
 
@@ -2565,9 +2572,14 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 		goto out;
 	}
 
-	save_user_cpus(p, user_mask);
-	if (!unchanged)
-		__do_set_cpus_allowed(p, new_mask, flags);
+	save_user_cpus(p, ctx->user_mask);
+	if (!unchanged) {
+		/* Do not expose rq scratch space to the caller. */
+		struct affinity_context ac = *ctx;
+
+		ac.new_mask = new_mask;
+		__do_set_cpus_allowed(p, &ac);
+	}
 	if (unlikely(dest_cpu >= nr_cpu_ids)) {
 		/*
 		 * The last requested CPU went offline while we were pinned.
@@ -2589,14 +2601,21 @@ out:
 
 int set_cpus_allowed_ptr(struct task_struct *p, const struct cpumask *new_mask)
 {
-	return __set_cpus_allowed_ptr(p, new_mask, NULL, 0);
+	struct affinity_context ac = { .new_mask = new_mask };
+
+	return __set_cpus_allowed_ptr(p, &ac);
 }
 EXPORT_SYMBOL_GPL(set_cpus_allowed_ptr);
 
 #ifdef CONFIG_CPUSETS
 int set_cpus_allowed_cpuset(struct task_struct *p, const struct cpumask *mask)
 {
-	return __set_cpus_allowed_ptr(p, mask, NULL, SCA_CPUSET);
+	struct affinity_context ac = {
+		.new_mask = mask,
+		.flags = SCA_CPUSET,
+	};
+
+	return __set_cpus_allowed_ptr(p, &ac);
 }
 #endif
 
@@ -3113,10 +3132,9 @@ void sched_set_stop_task(int cpu, struct task_struct *stop)
 static inline void migrate_disable_switch(struct rq *rq, struct task_struct *p) { }
 
 static inline int __set_cpus_allowed_ptr(struct task_struct *p,
-					 const struct cpumask *new_mask,
-					 const struct cpumask *user_mask, u32 flags)
+					 struct affinity_context *ctx)
 {
-	return set_cpus_allowed_ptr(p, new_mask);
+	return set_cpus_allowed_ptr(p, ctx->new_mask);
 }
 
 #endif /* CONFIG_SMP */
@@ -6967,6 +6985,10 @@ static bool task_is_unity_game(struct task_struct *p)
 
 long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 {
+	struct affinity_context ac = {
+		.user_mask = in_mask,
+		.flags = SCA_CHECK,
+	};
 	cpumask_var_t cpus_allowed, new_mask;
 	struct task_struct *p;
 	int retval = 0;
@@ -7043,7 +7065,8 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 		rcu_read_unlock();
 	}
 #endif
-	retval = __set_cpus_allowed_ptr(p, new_mask, in_mask, SCA_CHECK);
+	ac.new_mask = new_mask;
+	retval = __set_cpus_allowed_ptr(p, &ac);
 	while (!retval) {
 		cpuset_cpus_allowed(p, cpus_allowed);
 		if (cpumask_subset(new_mask, cpus_allowed))
@@ -7051,8 +7074,9 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 
 		/* A concurrent setter may already have replaced our request. */
 		cpumask_copy(new_mask, cpus_allowed);
-		retval = __set_cpus_allowed_ptr(p, new_mask, NULL,
-						SCA_CHECK | SCA_CPUSET);
+		ac.user_mask = NULL;
+		ac.flags |= SCA_CPUSET;
+		retval = __set_cpus_allowed_ptr(p, &ac);
 	}
 out_free_new_mask:
 	free_cpumask_var(new_mask);
@@ -7678,7 +7702,9 @@ void init_idle(struct task_struct *idle, int cpu)
 	 *
 	 * And since this is boot we can forgo the serialization.
 	 */
-	set_cpus_allowed_common(idle, cpumask_of(cpu), 0);
+	set_cpus_allowed_common(idle, &(struct affinity_context) {
+		.new_mask = cpumask_of(cpu),
+	});
 #endif
 	/*
 	 * We're having a chicken and egg problem, even though we are

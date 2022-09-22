@@ -8593,9 +8593,9 @@ static void set_task_max_allowed_capacity(struct task_struct *p)
 }
 
 static void set_cpus_allowed_fair(struct task_struct *p,
-				  const struct cpumask *new_mask, u32 flags)
+				  struct affinity_context *ctx)
 {
-	set_cpus_allowed_common(p, new_mask, flags);
+	set_cpus_allowed_common(p, ctx);
 	set_task_max_allowed_capacity(p);
 }
 

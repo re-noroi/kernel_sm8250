@@ -1352,6 +1352,12 @@ struct rq_flags {
 #define SCA_MIGRATE_ENABLE	0x04
 #define SCA_CPUSET		0x08
 
+struct affinity_context {
+	const struct cpumask	*new_mask;
+	const struct cpumask	*user_mask;
+	unsigned int		flags;
+};
+
 static inline bool is_migration_disabled(struct task_struct *p)
 {
 #ifdef CONFIG_SMP
@@ -1981,7 +1987,7 @@ struct sched_class {
 	void (*task_woken)(struct rq *this_rq, struct task_struct *task);
 
 	void (*set_cpus_allowed)(struct task_struct *p,
-				 const struct cpumask *newmask, u32 flags);
+				 struct affinity_context *ctx);
 	struct rq *(*find_lock_rq)(struct task_struct *p, struct rq *rq);
 
 	void (*rq_online)(struct rq *rq);
@@ -2074,7 +2080,7 @@ extern void update_group_capacity(struct sched_domain *sd, int cpu);
 extern void trigger_load_balance(struct rq *rq);
 
 void set_cpus_allowed_common(struct task_struct *p,
-			     const struct cpumask *new_mask, u32 flags);
+			     struct affinity_context *ctx);
 
 static inline bool can_push_current(struct rq *rq)
 {
