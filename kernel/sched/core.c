@@ -2524,6 +2524,15 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 		goto out;
 	}
 
+#ifdef CONFIG_CPUSETS
+	/* Never restrict forced migrations or deadline bandwidth transfers. */
+	if ((flags & SCA_CPUSET) && !(p->flags & PF_KTHREAD) &&
+	    !(task_has_dl_policy(p) && dl_bandwidth_enabled()) &&
+	    cpumask_and(&rq->cpuset_mask, new_mask, &p->cpus_requested) &&
+	    cpumask_intersects(&rq->cpuset_mask, cpu_active_mask))
+		new_mask = &rq->cpuset_mask;
+#endif
+
 	if (!(flags & SCA_MIGRATE_ENABLE)) {
 		/* A rejected stopper may have installed the mask but not moved p. */
 		unchanged = cpumask_equal(&p->cpus_allowed, new_mask);
@@ -2581,6 +2590,13 @@ int set_cpus_allowed_ptr(struct task_struct *p, const struct cpumask *new_mask)
 	return __set_cpus_allowed_ptr(p, new_mask, NULL, 0);
 }
 EXPORT_SYMBOL_GPL(set_cpus_allowed_ptr);
+
+#ifdef CONFIG_CPUSETS
+int set_cpus_allowed_cpuset(struct task_struct *p, const struct cpumask *mask)
+{
+	return __set_cpus_allowed_ptr(p, mask, NULL, SCA_CPUSET);
+}
+#endif
 
 void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 {
@@ -7010,20 +7026,17 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 		rcu_read_unlock();
 	}
 #endif
-again:
-		retval = __set_cpus_allowed_ptr(p, new_mask, in_mask, SCA_CHECK);
-		if (!retval) {
-			cpuset_cpus_allowed(p, cpus_allowed);
-			if (!cpumask_subset(new_mask, cpus_allowed)) {
-				/*
-				 * We must have raced with a concurrent cpuset
-				 * update. Just reset the cpus_allowed to the
-				 * cpuset's cpus_allowed
-				 */
-				cpumask_copy(new_mask, cpus_allowed);
-				goto again;
-			}
-		}
+	retval = __set_cpus_allowed_ptr(p, new_mask, in_mask, SCA_CHECK);
+	while (!retval) {
+		cpuset_cpus_allowed(p, cpus_allowed);
+		if (cpumask_subset(new_mask, cpus_allowed))
+			break;
+
+		/* A concurrent setter may already have replaced our request. */
+		cpumask_copy(new_mask, cpus_allowed);
+		retval = __set_cpus_allowed_ptr(p, new_mask, NULL,
+						SCA_CHECK | SCA_CPUSET);
+	}
 out_free_new_mask:
 	free_cpumask_var(new_mask);
 out_free_cpus_allowed:
