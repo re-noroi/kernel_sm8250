@@ -1829,7 +1829,7 @@ __do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask,
 
 static int __set_cpus_allowed_ptr(struct task_struct *p,
 				  const struct cpumask *new_mask,
-				  u32 flags);
+				  const struct cpumask *user_mask, u32 flags);
 
 static void migrate_disable_switch(struct rq *rq, struct task_struct *p)
 {
@@ -1881,7 +1881,8 @@ void migrate_enable(void)
 	 */
 	preempt_disable();
 	if (p->cpus_ptr != &p->cpus_allowed)
-		__set_cpus_allowed_ptr(p, &p->cpus_allowed, SCA_MIGRATE_ENABLE);
+		__set_cpus_allowed_ptr(p, &p->cpus_allowed, NULL,
+				       SCA_MIGRATE_ENABLE);
 	/*
 	 * Mustn't clear migration_disabled() until cpus_ptr points back at the
 	 * regular cpus_allowed, otherwise things that race (eg.
@@ -2469,6 +2470,14 @@ static int affine_move_task(struct rq *rq, struct task_struct *p, struct rq_flag
 	return result;
 }
 
+/* Publish in affinity order, not in stopper completion order. */
+static void save_user_cpus(struct task_struct *p, const struct cpumask *mask)
+{
+	lockdep_assert_held(&p->pi_lock);
+	if (mask && !(p->flags & PF_KTHREAD))
+		cpumask_and(&p->cpus_requested, mask, cpu_possible_mask);
+}
+
 /*
  * Change a given task's CPU affinity. Migrate the thread to a
  * proper CPU and schedule it away if the CPU it's executing on
@@ -2480,7 +2489,7 @@ static int affine_move_task(struct rq *rq, struct task_struct *p, struct rq_flag
  */
 static int __set_cpus_allowed_ptr(struct task_struct *p,
 				  const struct cpumask *new_mask,
-				  u32 flags)
+				  const struct cpumask *user_mask, u32 flags)
 {
 	const struct cpumask *cpu_valid_mask = cpu_active_mask;
 	unsigned int dest_cpu;
@@ -2521,8 +2530,10 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 		if (unchanged && (p->migration_pending ||
 				  cpumask_test_cpu(task_cpu(p), new_mask) ||
 				  (!task_on_rq_queued(p) &&
-				   READ_ONCE(p->state) != TASK_WAKING)))
+				   READ_ONCE(p->state) != TASK_WAKING))) {
+			save_user_cpus(p, user_mask);
 			goto out;
+		}
 
 		if (WARN_ON_ONCE(p == current &&
 				 is_migration_disabled(p) &&
@@ -2543,6 +2554,7 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 		goto out;
 	}
 
+	save_user_cpus(p, user_mask);
 	if (!unchanged)
 		__do_set_cpus_allowed(p, new_mask, flags);
 	if (unlikely(dest_cpu >= nr_cpu_ids)) {
@@ -2566,7 +2578,7 @@ out:
 
 int set_cpus_allowed_ptr(struct task_struct *p, const struct cpumask *new_mask)
 {
-	return __set_cpus_allowed_ptr(p, new_mask, 0);
+	return __set_cpus_allowed_ptr(p, new_mask, NULL, 0);
 }
 EXPORT_SYMBOL_GPL(set_cpus_allowed_ptr);
 
@@ -3083,7 +3095,8 @@ void sched_set_stop_task(int cpu, struct task_struct *stop)
 static inline void migrate_disable_switch(struct rq *rq, struct task_struct *p) { }
 
 static inline int __set_cpus_allowed_ptr(struct task_struct *p,
-					 const struct cpumask *new_mask, u32 flags)
+					 const struct cpumask *new_mask,
+					 const struct cpumask *user_mask, u32 flags)
 {
 	return set_cpus_allowed_ptr(p, new_mask);
 }
@@ -6998,7 +7011,7 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 	}
 #endif
 again:
-		retval = __set_cpus_allowed_ptr(p, new_mask, SCA_CHECK);
+		retval = __set_cpus_allowed_ptr(p, new_mask, in_mask, SCA_CHECK);
 		if (!retval) {
 			cpuset_cpus_allowed(p, cpus_allowed);
 			if (!cpumask_subset(new_mask, cpus_allowed)) {
@@ -7011,8 +7024,6 @@ again:
 				goto again;
 			}
 		}
-	if (!retval && !(p->flags & PF_KTHREAD))
-		cpumask_and(&p->cpus_requested, in_mask, cpu_possible_mask);
 out_free_new_mask:
 	free_cpumask_var(new_mask);
 out_free_cpus_allowed:
