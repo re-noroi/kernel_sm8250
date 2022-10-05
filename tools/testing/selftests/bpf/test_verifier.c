@@ -60,6 +60,7 @@
 #define UNPRIV_SYSCTL "kernel/unprivileged_bpf_disabled"
 static bool unpriv_disabled = false;
 static bool verbose;
+static int verif_log_level;
 
 struct bpf_test {
 	const char *descr;
@@ -17568,7 +17569,7 @@ static void do_test_single(struct bpf_test *test, bool unpriv,
 	attr.insns_cnt = prog_len;
 	attr.license = "GPL";
 	if (verbose)
-		attr.log_level = 1;
+		attr.log_level = verif_log_level | 4; /* force stats */
 	else if (expected_ret == VERBOSE_ACCEPT)
 		attr.log_level = 2;
 	else
@@ -17788,6 +17789,13 @@ int main(int argc, char **argv)
 	if (argc > 1 && strcmp(argv[1], "-v") == 0) {
 		arg++;
 		verbose = true;
+		verif_log_level = 1;
+		argc--;
+	}
+	if (argc > 1 && strcmp(argv[1], "-vv") == 0) {
+		arg++;
+		verbose = true;
+		verif_log_level = 2;
 		argc--;
 	}
 
