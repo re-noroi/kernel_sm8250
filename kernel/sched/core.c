@@ -3724,10 +3724,9 @@ int task_call_func(struct task_struct *p, task_call_f func, void *arg)
 	struct rq_flags rf;
 	int ret;
 
-
 	raw_spin_lock_irqsave(&p->pi_lock, rf.flags);
 
-	state = p->state;
+	state = READ_ONCE(p->state);
 
 	/*
 	 * Ensure we load p->on_rq after p->__state, otherwise it would be
@@ -3742,8 +3741,15 @@ int task_call_func(struct task_struct *p, task_call_f func, void *arg)
 	 * the task is blocked. Make sure to check @state since ttwu() can drop
 	 * locks at the end, see ttwu_queue_wakelist().
 	 */
-	if (state == TASK_RUNNING || state == TASK_WAKING || p->on_rq)
+	if (state == TASK_RUNNING || state == TASK_WAKING || READ_ONCE(p->on_rq))
 		rq = __task_rq_lock(p, &rf);
+#ifdef CONFIG_SMP
+	else {
+		/* Dequeue precedes the final switch-out in __schedule(). */
+		smp_rmb();
+		smp_cond_load_acquire(&p->on_cpu, !VAL);
+	}
+#endif
 
 	/*
 	 * At this point the task is pinned; either:
