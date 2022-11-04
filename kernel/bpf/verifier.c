@@ -1327,7 +1327,7 @@ static void __mark_reg_unknown(const struct bpf_verifier_env *env,
 	reg->type = SCALAR_VALUE;
 	reg->var_off = tnum_unknown;
 	reg->frameno = 0;
-	reg->precise = env->subprog_cnt > 1 || !env->bpf_capable;
+	reg->precise = !env->bpf_capable;
 	__mark_reg_unbounded(reg);
 }
 
@@ -9431,7 +9431,7 @@ next:
 	env->prev_insn_processed = env->insn_processed;
 
 	/* forget precise markings we inherited, see __mark_chain_precision */
-	if (env->bpf_capable && env->subprog_cnt == 1)
+	if (env->bpf_capable)
 		mark_all_scalars_imprecise(env, cur);
 
 	/* add new state to the head of linked list */
