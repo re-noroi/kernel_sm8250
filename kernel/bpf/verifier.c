@@ -3090,7 +3090,7 @@ static int check_ptr_to_btf_access(struct bpf_verifier_env *env,
 		return -EACCES;
 	}
 
-	ret = btf_struct_access(&env->log, reg->btf, t, off, size, atype, &btf_id);
+	ret = btf_struct_access(&env->log, reg, off, size, atype, &btf_id);
 	if (ret < 0)
 		return ret;
 	if (atype == BPF_READ && value_regno >= 0)
