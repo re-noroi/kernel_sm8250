@@ -2317,7 +2317,6 @@ union bpf_attr {
  *		* Tracing programs and socket filter programs cannot use
  *		  **bpf_spin_lock**\ () due to insufficient preemption checks
  *		  (but this may change in the future).
- *		* **bpf_spin_lock** is not allowed in inner maps of map-in-map.
  *	Return
  *		0
  *
