@@ -4383,6 +4383,9 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 	}
 
 	info->reg_type = PTR_TO_BTF_ID;
+	if (prog->type == BPF_PROG_TYPE_TRACING &&
+	    prog->expected_attach_type == BPF_TRACE_ITER)
+		info->reg_type |= PTR_TRUSTED;
 	info->btf = btf_vmlinux;
 	info->btf_id = t->type;
 

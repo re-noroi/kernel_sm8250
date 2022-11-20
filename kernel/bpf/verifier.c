@@ -535,6 +535,8 @@ static const char *reg_type_str(struct bpf_verifier_env *env,
 		strscpy(prefix, "user_", sizeof(prefix));
 	if (type & MEM_PERCPU)
 		strscpy(prefix, "percpu_", sizeof(prefix));
+	if (type & PTR_TRUSTED)
+		strscpy(prefix, "trusted_", sizeof(prefix));
 	if (type & PTR_UNTRUSTED)
 		strscpy(prefix, "untrusted_", sizeof(prefix));
 
@@ -4268,6 +4270,9 @@ static int check_ptr_to_btf_access(struct bpf_verifier_env *env,
 	if (type_flag(reg->type) & PTR_UNTRUSTED)
 		flag |= PTR_UNTRUSTED;
 
+	/* Trust applies to the original pointer, not its members. */
+	flag &= ~PTR_TRUSTED;
+
 	if (atype == BPF_READ && value_regno >= 0)
 		mark_btf_ld_reg(env, regs, value_regno, ret, reg->btf, btf_id, flag);
 	return 0;
@@ -5021,6 +5026,7 @@ static const struct bpf_reg_types btf_id_sock_common_types = {
 		PTR_TO_SOCKET,
 		PTR_TO_TCP_SOCK,
 		PTR_TO_BTF_ID,
+		PTR_TO_BTF_ID | PTR_TRUSTED,
 	},
 	.btf_id = &btf_sock_ids[BTF_SOCK_TYPE_SOCK_COMMON],
 };
@@ -5044,7 +5050,12 @@ static const struct bpf_reg_types context_types = { .types = { PTR_TO_CTX } };
 static const struct bpf_reg_types ringbuf_mem_types = { .types = { PTR_TO_MEM | MEM_RINGBUF } };
 static const struct bpf_reg_types const_map_ptr_types = { .types = { CONST_PTR_TO_MAP } };
 static const struct bpf_reg_types spin_lock_types = { .types = { PTR_TO_MAP_VALUE } };
-static const struct bpf_reg_types btf_ptr_types = { .types = { PTR_TO_BTF_ID } };
+static const struct bpf_reg_types btf_ptr_types = {
+	.types = {
+		PTR_TO_BTF_ID,
+		PTR_TO_BTF_ID | PTR_TRUSTED,
+	},
+};
 static const struct bpf_reg_types func_ptr_types = { .types = { PTR_TO_FUNC } };
 static const struct bpf_reg_types stack_ptr_types = { .types = { PTR_TO_STACK } };
 static const struct bpf_reg_types const_str_ptr_types = { .types = { PTR_TO_MAP_VALUE } };
@@ -5118,7 +5129,7 @@ static int check_reg_type(struct bpf_verifier_env *env, u32 regno,
 	return -EACCES;
 
 found:
-	if (type == PTR_TO_BTF_ID) {
+	if (base_type(type) == PTR_TO_BTF_ID) {
 		/* For bpf_sk_release, it needs to match against first member
 		 * 'struct sock_common', hence make an exception for it. This
 		 * allows bpf_sk_release to work for multiple socket types.
@@ -6543,6 +6554,13 @@ static u32 *reg2btf_ids[__BPF_REG_TYPE_MAX] = {
 #endif
 };
 
+static bool is_trusted_reg(const struct bpf_reg_state *reg)
+{
+	if (reg->ref_obj_id)
+		return true;
+	return (reg->type & PTR_TRUSTED) && !bpf_type_has_unsafe_modifiers(reg->type);
+}
+
 static int process_kf_arg_ptr_to_btf_id(struct bpf_verifier_env *env,
 					struct bpf_reg_state *reg, u32 regno,
 					const struct btf_type *t, u32 flags)
@@ -6550,9 +6568,11 @@ static int process_kf_arg_ptr_to_btf_id(struct bpf_verifier_env *env,
 	const struct btf_type *pointee;
 	const struct btf *reg_btf;
 	u32 reg_id, ref_id;
-	bool strict = flags & (KF_ACQUIRE | KF_RELEASE);
+	bool strict = (flags & KF_ACQUIRE) || ((flags & KF_RELEASE) && reg->ref_obj_id);
 
-	if (reg->type == PTR_TO_BTF_ID) {
+	if (base_type(reg->type) == PTR_TO_BTF_ID) {
+		if (bpf_type_has_unsafe_modifiers(reg->type))
+			return -EINVAL;
 		reg_btf = reg->btf;
 		reg_id = reg->btf_id;
 	} else {
@@ -6563,8 +6583,8 @@ static int process_kf_arg_ptr_to_btf_id(struct bpf_verifier_env *env,
 	}
 	if (!reg_btf || !reg_id || !btf_type_by_id(reg_btf, reg_id))
 		return -EINVAL;
-	if ((flags & (KF_TRUSTED_ARGS | KF_RELEASE)) && !reg->ref_obj_id) {
-		verbose(env, "R%d must be referenced\n", regno);
+	if ((flags & (KF_TRUSTED_ARGS | KF_RELEASE)) && !is_trusted_reg(reg)) {
+		verbose(env, "R%d must be referenced or trusted\n", regno);
 		return -EINVAL;
 	}
 	if (check_func_arg_reg_off(env, reg, regno, ARG_DONTCARE))
@@ -12122,6 +12142,7 @@ static int convert_ctx_accesses(struct bpf_verifier_env *env)
 #endif
 #endif
 		case PTR_TO_BTF_ID:
+		case PTR_TO_BTF_ID | PTR_TRUSTED:
 		case PTR_TO_BTF_ID | PTR_UNTRUSTED:
 			if (type == BPF_WRITE) {
 				verbose(env, "Writes through BTF pointers are not allowed\n");
