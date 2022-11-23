@@ -901,9 +901,7 @@ struct device_link {
 	u32 flags;
 	refcount_t rpm_active;
 	struct kref kref;
-#ifdef CONFIG_SRCU
 	struct rcu_head rcu_head;
-#endif
 	bool supplier_preactivated; /* Owned by consumer probe. */
 
 	ANDROID_KABI_RESERVE(1);
