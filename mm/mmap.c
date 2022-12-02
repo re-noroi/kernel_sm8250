@@ -261,7 +261,12 @@ SYSCALL_DEFINE1(brk, unsigned long, brk)
 		mas_set(&mas, newbrk);
 		brkvma = mas_find(&mas, oldbrk);
 		if (!brkvma || brkvma->vm_start >= oldbrk)
-			goto out;
+			goto out; /* mapping intersects with an existing non-brk vma. */
+		/*
+		 * mm->brk must be protected by write mmap_lock.
+		 * do_brk_munmap() may downgrade the lock,  so update it
+		 * before calling do_brk_munmap().
+		 */
 		mm->brk = brk;
 		ret = do_brk_munmap(&mas, brkvma, newbrk, oldbrk, &uf);
 		if (ret == 1) {
