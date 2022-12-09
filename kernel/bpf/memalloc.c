@@ -453,7 +453,6 @@ static void free_mem_alloc(struct bpf_mem_alloc *ma)
 	 * still execute. Wait for it now before we freeing percpu caches.
 	 */
 	rcu_barrier_tasks_trace();
-	rcu_barrier();
 	free_mem_alloc_no_barrier(ma);
 }
 
