@@ -622,6 +622,9 @@ static int veth_poll(struct napi_struct *napi, int budget)
 	xdp_set_return_frame_no_direct();
 	done = veth_xdp_rcv(rq, budget, &xdp_xmit);
 
+	if (xdp_xmit & VETH_XDP_REDIR)
+		xdp_do_flush_map();
+
 	if (done < budget && napi_complete_done(napi, done)) {
 		/* Write rx_notify_masked before reading ptr_ring */
 		smp_store_mb(rq->rx_notify_masked, false);
@@ -635,8 +638,6 @@ static int veth_poll(struct napi_struct *napi, int budget)
 
 	if (xdp_xmit & VETH_XDP_TX)
 		veth_xdp_flush(rq->dev);
-	if (xdp_xmit & VETH_XDP_REDIR)
-		xdp_do_flush_map();
 	xdp_clear_return_frame_no_direct();
 
 	return done;
