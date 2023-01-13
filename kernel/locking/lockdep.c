@@ -4664,10 +4664,6 @@ EXPORT_SYMBOL_GPL(lock_release);
  * being 1. Since there's no critical section, no interrupt can create extra
  * dependencies "inside" the annotation, hardirqoff == 1 allows us to avoid
  * false positives.
- *
- * [Tashar02: Adapted to 5.4 lockdep - no lockdep_enabled()/lockdep_recursion_inc()/
- * lockdep_recursion_finish() helpers here; use current->lockdep_recursion
- * guard and __lock_release()'s local signature like lock_acquire()/lock_release()]
  */
 void lock_sync(struct lockdep_map *lock, unsigned subclass, int read,
 	       int check, struct lockdep_map *nest_lock, unsigned long ip)
@@ -4681,9 +4677,9 @@ void lock_sync(struct lockdep_map *lock, unsigned subclass, int read,
 	check_flags(flags);
 
 	current->lockdep_recursion = 1;
-	__lock_acquire(lock, subclass, 0, read, check, 1, nest_lock, ip, 0, 0);
+	__lock_acquire(lock, subclass, 0, read, check, 1, nest_lock, ip, 0, 0, 0);
 
-	if (__lock_release(lock, ip))
+	if (__lock_release(lock, 0, ip))
 		check_chain_key(current);
 	current->lockdep_recursion = 0;
 	raw_local_irq_restore(flags);
