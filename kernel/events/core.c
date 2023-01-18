@@ -6771,19 +6771,12 @@ static __always_inline u64 __cond_set(u64 flags, u64 s, u64 d)
 	return d * !!(flags & s);
 }
 
-void perf_prepare_sample(struct perf_event_header *header,
-			 struct perf_sample_data *data,
+void perf_prepare_sample(struct perf_sample_data *data,
 			 struct perf_event *event,
 			 struct pt_regs *regs)
 {
 	u64 sample_type = event->attr.sample_type;
 	u64 filtered_sample_type;
-
-	header->type = PERF_RECORD_SAMPLE;
-	header->size = sizeof(*header) + event->header_size + event->id_header_size;
-
-	header->misc = 0;
-	header->misc |= perf_misc_flags(regs);
 
 	/*
 	 * Add the sample flags that are dependent to others.  And clear the
@@ -6795,6 +6788,12 @@ void perf_prepare_sample(struct perf_event_header *header,
 	filtered_sample_type |= __cond_set(sample_type, PERF_SAMPLE_STACK_USER,
 					   PERF_SAMPLE_REGS_USER);
 	filtered_sample_type &= ~data->sample_flags;
+
+	if (filtered_sample_type == 0) {
+		/* Make sure it has the correct data->type for output */
+		data->type = event->attr.sample_type;
+		return;
+	}
 
 	__perf_event_header__init_id(data, event, filtered_sample_type);
 
@@ -6848,7 +6847,7 @@ void perf_prepare_sample(struct perf_event_header *header,
 		 * up the rest of the sample size.
 		 */
 		u16 stack_size = event->attr.sample_stack_user;
-		u16 header_size = header->size + data->dyn_size;
+		u16 header_size = perf_sample_data_size(data, event);
 		u16 size = sizeof(u64);
 
 		stack_size = perf_sample_ustack_size(stack_size, header_size,
@@ -6907,8 +6906,16 @@ void perf_prepare_sample(struct perf_event_header *header,
 		data->phys_addr = perf_virt_to_phys(data->addr);
 		data->sample_flags |= PERF_SAMPLE_PHYS_ADDR;
 	}
+}
 
-	header->size += data->dyn_size;
+void perf_prepare_header(struct perf_event_header *header,
+			 struct perf_sample_data *data,
+			 struct perf_event *event,
+			 struct pt_regs *regs)
+{
+	header->type = PERF_RECORD_SAMPLE;
+	header->size = perf_sample_data_size(data, event);
+	header->misc = perf_misc_flags(regs);
 }
 
 static __always_inline void
@@ -6925,7 +6932,8 @@ __perf_event_output(struct perf_event *event,
 	/* protect the callchain buffers */
 	rcu_read_lock();
 
-	perf_prepare_sample(&header, data, event, regs);
+	perf_prepare_sample(data, event, regs);
+	perf_prepare_header(&header, data, event, regs);
 
 	if (output_begin(&handle, event, header.size))
 		goto exit;
