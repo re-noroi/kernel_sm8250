@@ -969,6 +969,7 @@ struct perf_sample_data {
 
 	u64				phys_addr;
 	u64				sample_flags;
+	u64				dyn_size;
 } ____cacheline_aligned;
 
 /* default value for data source */
@@ -987,6 +988,7 @@ static inline void perf_sample_data_init(struct perf_sample_data *data,
 	if (addr)
 		data->sample_flags |= PERF_SAMPLE_ADDR;
 	data->period = period;
+	data->dyn_size = 0;
 }
 
 extern void perf_output_sample(struct perf_output_handle *handle,

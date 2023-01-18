@@ -6788,7 +6788,7 @@ void perf_prepare_sample(struct perf_event_header *header,
 
 		size += data->callchain->nr;
 
-		header->size += size * sizeof(u64);
+		data->dyn_size += size * sizeof(u64);
 	}
 
 	if (sample_type & PERF_SAMPLE_RAW) {
@@ -6814,7 +6814,7 @@ void perf_prepare_sample(struct perf_event_header *header,
 			size = sizeof(u64);
 		}
 
-		header->size += size;
+		data->dyn_size += size;
 	}
 
 	if (sample_type & PERF_SAMPLE_BRANCH_STACK) {
@@ -6823,7 +6823,7 @@ void perf_prepare_sample(struct perf_event_header *header,
 			size += data->br_stack->nr
 			      * sizeof(struct perf_branch_entry);
 		}
-		header->size += size;
+		data->dyn_size += size;
 	}
 
 	if (sample_type & (PERF_SAMPLE_REGS_USER | PERF_SAMPLE_STACK_USER))
@@ -6839,7 +6839,7 @@ void perf_prepare_sample(struct perf_event_header *header,
 			size += hweight64(mask) * sizeof(u64);
 		}
 
-		header->size += size;
+		data->dyn_size += size;
 	}
 
 	if (sample_type & PERF_SAMPLE_STACK_USER) {
@@ -6850,9 +6850,10 @@ void perf_prepare_sample(struct perf_event_header *header,
 		 * up the rest of the sample size.
 		 */
 		u16 stack_size = event->attr.sample_stack_user;
+		u16 header_size = header->size + data->dyn_size;
 		u16 size = sizeof(u64);
 
-		stack_size = perf_sample_ustack_size(stack_size, header->size,
+		stack_size = perf_sample_ustack_size(stack_size, header_size,
 						     data->regs_user.regs);
 
 		/*
@@ -6864,7 +6865,7 @@ void perf_prepare_sample(struct perf_event_header *header,
 			size += sizeof(u64) + stack_size;
 
 		data->stack_user_size = stack_size;
-		header->size += size;
+		data->dyn_size += size;
 	}
 
 	if (filtered_sample_type & PERF_SAMPLE_WEIGHT)
@@ -6892,11 +6893,13 @@ void perf_prepare_sample(struct perf_event_header *header,
 			size += hweight64(mask) * sizeof(u64);
 		}
 
-		header->size += size;
+		data->dyn_size += size;
 	}
 
 	if (sample_type & PERF_SAMPLE_PHYS_ADDR)
 		data->phys_addr = perf_virt_to_phys(data->addr);
+
+	header->size += data->dyn_size;
 }
 
 static __always_inline void
@@ -8270,6 +8273,8 @@ static void perf_swevent_overflow(struct perf_event *event, u64 overflow,
 				    struct pt_regs *regs)
 {
 	struct hw_perf_event *hwc = &event->hw;
+	u64 sample_flags = data->sample_flags;
+	u64 dyn_size = data->dyn_size;
 	int throttle = 0;
 
 	if (!overflow)
@@ -8287,6 +8292,9 @@ static void perf_swevent_overflow(struct perf_event *event, u64 overflow,
 			 */
 			break;
 		}
+		/* Start the next overflow with only the producer data. */
+		data->sample_flags = sample_flags;
+		data->dyn_size = dyn_size;
 		throttle = 1;
 	}
 }
