@@ -2491,8 +2491,7 @@ static inline void thp_split_mm(struct mm_struct *mm)
 		     addr < vma->vm_end;
 		     addr += PAGE_SIZE)
 			follow_page(vma, addr, FOLL_SPLIT);
-		vma->vm_flags &= ~VM_HUGEPAGE;
-		vma->vm_flags |= VM_NOHUGEPAGE;
+		vm_flags_mod(vma, VM_NOHUGEPAGE, VM_HUGEPAGE);
 	}
 	mm->def_flags |= VM_NOHUGEPAGE;
 #endif
