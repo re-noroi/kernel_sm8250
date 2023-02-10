@@ -576,8 +576,9 @@ struct bpf_local_storage_map *bpf_local_storage_map_alloc(union bpf_attr *attr)
 		return ERR_PTR(ret);
 	}
 
-	smap->buckets = kvcalloc(nbuckets, sizeof(*smap->buckets),
-				 GFP_USER | __GFP_NOWARN | __GFP_ACCOUNT);
+	smap->buckets = bpf_map_kvcalloc(&smap->map, nbuckets,
+					 sizeof(*smap->buckets),
+					 GFP_USER | __GFP_NOWARN);
 	if (!smap->buckets) {
 		bpf_map_charge_finish(&smap->map.memory);
 		bpf_map_area_free(smap);
