@@ -22,6 +22,7 @@
 #include <linux/mutex.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
+#include <linux/memcontrol.h>
 
 struct bpf_verifier_env;
 struct perf_event;
@@ -1172,5 +1173,12 @@ u32 bpf_tcp_sock_convert_ctx_access(enum bpf_access_type type,
 				    struct bpf_prog *prog,
 				    u32 *target_size);
 #endif /* CONFIG_INET */
+
+static inline gfp_t bpf_memcg_flags(gfp_t flags)
+{
+	if (memcg_bpf_enabled())
+		return flags | __GFP_ACCOUNT;
+	return flags;
+}
 
 #endif /* _LINUX_BPF_H */
