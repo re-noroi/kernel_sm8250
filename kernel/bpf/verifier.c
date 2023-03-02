@@ -6609,7 +6609,7 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	u32 i, nargs, func_id = insn->imm;
 	bool constant_found = false;
 	const u32 *flags;
-	u32 release_id = 0;
+	u32 ref_obj_id = 0;
 	int err;
 
 	if (!func_id)
@@ -6665,11 +6665,6 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 				if (size_arg)
 					return -EINVAL;
 				err = process_kf_arg_ptr_to_btf_id(env, reg, i + 1, t, *flags);
-				if ((*flags & KF_RELEASE) && reg->ref_obj_id) {
-					if (release_id)
-						return -EINVAL;
-					release_id = reg->ref_obj_id;
-				}
 			} else {
 				if ((*flags & KF_RELEASE) && reg->ref_obj_id)
 					return -EINVAL;
@@ -6677,6 +6672,11 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 			}
 			if (err)
 				return err;
+			if (reg->ref_obj_id) {
+				if ((*flags & KF_RELEASE) && ref_obj_id)
+					return -EINVAL;
+				ref_obj_id = reg->ref_obj_id;
+			}
 			err = mark_btf_func_reg_size(env, i + 1, sizeof(void *));
 			if (err)
 				return err;
@@ -6690,11 +6690,11 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 			return err;
 	}
 	if (*flags & KF_RELEASE) {
-		if (!release_id) {
+		if (!ref_obj_id) {
 			verbose(env, "release kernel function requires a referenced argument\n");
 			return -EINVAL;
 		}
-		err = release_reference(env, release_id);
+		err = release_reference(env, ref_obj_id);
 		if (err)
 			return err;
 	}
@@ -6707,12 +6707,23 @@ static int check_kfunc_call(struct bpf_verifier_env *env, struct bpf_insn *insn)
 		u32 id;
 
 		t = btf_type_skip_modifiers(btf_vmlinux, t->type, &id);
-		if (!btf_type_is_struct(t))
-			return -EINVAL;
 		mark_reg_known_zero(env, regs, BPF_REG_0);
-		ret->type = PTR_TO_BTF_ID;
-		ret->btf = btf_vmlinux;
-		ret->btf_id = id;
+		if (BTF_INFO_KIND(t->info) == BTF_KIND_STRUCT) {
+			ret->type = PTR_TO_BTF_ID;
+			ret->btf = btf_vmlinux;
+			ret->btf_id = id;
+		} else {
+			u32 size;
+
+			if (*flags & (KF_ACQUIRE | KF_RELEASE))
+				return -EINVAL;
+			if (IS_ERR(btf_resolve_size(btf_vmlinux, t, &size)) ||
+			    !size || size >= BPF_MAX_VAR_SIZ)
+				return -EINVAL;
+			ret->type = PTR_TO_MEM | MEM_RDONLY;
+			ret->mem_size = size;
+			ret->ref_obj_id = ref_obj_id;
+		}
 		if (*flags & KF_RET_NULL) {
 			ret->type |= PTR_MAYBE_NULL;
 			ret->id = ++env->id_gen;
