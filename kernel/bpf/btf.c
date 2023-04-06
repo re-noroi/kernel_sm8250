@@ -3415,6 +3415,10 @@ static struct btf *btf_parse(void __user *btf_data, u32 btf_data_size,
 		err = -ENOSPC;
 		goto errout;
 	}
+	if (log->level && log->level != BPF_LOG_KERNEL && !log->ubuf) {
+		err = -EFAULT;
+		goto errout;
+	}
 
 	btf_verifier_env_free(env);
 	refcount_set(&btf->refcnt, 1);
