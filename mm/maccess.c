@@ -4,6 +4,7 @@
 #include <linux/export.h>
 #include <linux/mm.h>
 #include <linux/uaccess.h>
+#include <asm/tlb.h>
 
 bool __weak probe_kernel_read_allowed(const void *unsafe_src, size_t size)
 {
@@ -223,13 +224,12 @@ long probe_user_read(void *dst, const void __user *src, size_t size)
 	long ret = -EFAULT;
 	mm_segment_t old_fs = get_fs();
 
+	pagefault_disable();
 	set_fs(USER_DS);
-	if (access_ok(VERIFY_READ, src, size)) {
-		pagefault_disable();
+	if (access_ok(VERIFY_READ, src, size) && nmi_uaccess_okay())
 		ret = __copy_from_user_inatomic(dst, src, size);
-		pagefault_enable();
-	}
 	set_fs(old_fs);
+	pagefault_enable();
 
 	if (ret)
 		return -EFAULT;
