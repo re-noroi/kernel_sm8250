@@ -1537,11 +1537,24 @@ static void cpuset_cancel_attach(struct cgroup_taskset *tset)
  * neither callback can report an allocation failure.
  */
 static cpumask_var_t cpus_attach;
+static nodemask_t cpuset_attach_nodemask_to;
+
+static void cpuset_attach_task(struct cpuset *cs, struct task_struct *task)
+{
+	lockdep_assert_held(&cpuset_mutex);
+
+	if (cs == &top_cpuset)
+		cpumask_copy(cpus_attach, cpu_possible_mask);
+	else
+		guarantee_online_cpus(cs, cpus_attach);
+
+	WARN_ON_ONCE(set_cpus_allowed_cpuset(task, cpus_attach));
+	cpuset_change_task_nodemask(task, &cpuset_attach_nodemask_to);
+	cpuset_update_task_spread_flag(cs, task);
+}
 
 static void cpuset_attach(struct cgroup_taskset *tset)
 {
-	/* static buf protected by cpuset_mutex */
-	static nodemask_t cpuset_attach_nodemask_to;
 	struct task_struct *task;
 	struct task_struct *leader;
 	struct cgroup_subsys_state *css;
@@ -1558,25 +1571,10 @@ static void cpuset_attach(struct cgroup_taskset *tset)
 	 * cause set_cpus_allowed_ptr() failed.
 	 */
 	get_online_cpus();
-	/* prepare for attach */
-	if (cs == &top_cpuset)
-		cpumask_copy(cpus_attach, cpu_possible_mask);
-	else
-		guarantee_online_cpus(cs, cpus_attach);
-
 	guarantee_online_mems(cs, &cpuset_attach_nodemask_to);
-
-	cgroup_taskset_for_each(task, css, tset) {
-		/*
-		 * can_attach beforehand should guarantee that this doesn't
-		 * fail.  TODO: have a better way to handle failure here
-		 */
-		WARN_ON_ONCE(set_cpus_allowed_cpuset(task, cpus_attach));
-
-		cpuset_change_task_nodemask(task, &cpuset_attach_nodemask_to);
-		cpuset_update_task_spread_flag(cs, task);
-	}
-       put_online_cpus();
+	cgroup_taskset_for_each(task, css, tset)
+		cpuset_attach_task(cs, task);
+	put_online_cpus();
 
 	/*
 	 * Change mm for all threadgroup leaders. This is expensive and may
@@ -2172,7 +2170,25 @@ static void cpuset_bind(struct cgroup_subsys_state *root_css)
  */
 static void cpuset_fork(struct task_struct *task)
 {
-	if (task_css_is_root(task, cpuset_cgrp_id))
+	struct cpuset *cs;
+	bool same_cs;
+
+	rcu_read_lock();
+	cs = task_cs(task);
+	same_cs = cs == task_cs(current);
+	rcu_read_unlock();
+
+	if (!same_cs) {
+		mutex_lock(&cpuset_mutex);
+		get_online_cpus();
+		guarantee_online_mems(cs, &cpuset_attach_nodemask_to);
+		cpuset_attach_task(cs, task);
+		put_online_cpus();
+		mutex_unlock(&cpuset_mutex);
+		return;
+	}
+
+	if (cs == &top_cpuset)
 		return;
 
 	/*
