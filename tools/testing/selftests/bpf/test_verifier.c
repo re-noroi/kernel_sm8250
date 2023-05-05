@@ -14468,7 +14468,7 @@ static struct bpf_test tests[] = {
 	regs=10 stack=0 before 3\
 	regs=0 stack=1 before 2\
 	last_idx 5 first_idx 5\
-	parent didn't have regs=1 stack=0 marks",
+	parent already had regs=0 stack=0 marks",
 		.result = VERBOSE_ACCEPT,
 		.retval = -1,
 	},
@@ -14493,9 +14493,7 @@ static struct bpf_test tests[] = {
 	regs=10 stack=0 before 4\
 	regs=0 stack=1 before 3\
 	last_idx 6 first_idx 6\
-	parent didn't have regs=1 stack=0 marks\
-	last_idx 5 first_idx 3\
-	regs=1 stack=0 before 5",
+	parent already had regs=0 stack=0 marks",
 		.result = VERBOSE_ACCEPT,
 		.retval = -1,
 	},
