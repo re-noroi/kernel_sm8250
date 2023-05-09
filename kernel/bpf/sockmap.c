@@ -917,7 +917,7 @@ static int bpf_wait_data(struct sock *sk,
 	sk_set_bit(SOCKWQ_ASYNC_WAITDATA, sk);
 	rc = sk_wait_event(sk, &timeo,
 			   !list_empty(&psk->ingress) ||
-			   !skb_queue_empty(&sk->sk_receive_queue),
+			   !skb_queue_empty_lockless(&sk->sk_receive_queue),
 			   &wait);
 	sk_clear_bit(SOCKWQ_ASYNC_WAITDATA, sk);
 	remove_wait_queue(sk_sleep(sk), &wait);
