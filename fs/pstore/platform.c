@@ -40,6 +40,7 @@
 #include <linux/crypto.h>
 #include <linux/string.h>
 #include <linux/timer.h>
+#include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/jiffies.h>
@@ -304,7 +305,7 @@ static void allocate_buf_for_compression(void)
 		return;
 	}
 
-	buf = kmalloc(size, GFP_KERNEL);
+	buf = kvzalloc(size, GFP_KERNEL);
 	if (!buf) {
 		pr_err("Failed %d byte compression buffer allocation for: %s\n",
 		       size, zbackend->name);
@@ -313,7 +314,7 @@ static void allocate_buf_for_compression(void)
 
 	ctx = crypto_alloc_comp(zbackend->name, 0, 0);
 	if (IS_ERR_OR_NULL(ctx)) {
-		kfree(buf);
+		kvfree(buf);
 		pr_err("crypto_alloc_comp('%s') failed: %ld\n", zbackend->name,
 		       PTR_ERR(ctx));
 		return;
@@ -333,7 +334,7 @@ static void free_buf_for_compression(void)
 		crypto_free_comp(tfm);
 		tfm = NULL;
 	}
-	kfree(big_oops_buf);
+	kvfree(big_oops_buf);
 	big_oops_buf = NULL;
 	big_oops_buf_sz = 0;
 }
@@ -523,7 +524,7 @@ static int pstore_write_user_compat(struct pstore_record *record,
 	if (record->buf)
 		return -EINVAL;
 
-	record->buf = memdup_user(buf, record->size);
+	record->buf = vmemdup_user(buf, record->size);
 	if (IS_ERR(record->buf)) {
 		ret = PTR_ERR(record->buf);
 		goto out;
@@ -531,7 +532,7 @@ static int pstore_write_user_compat(struct pstore_record *record,
 
 	ret = record->psi->write(record);
 
-	kfree(record->buf);
+	kvfree(record->buf);
 out:
 	record->buf = NULL;
 
@@ -677,7 +678,7 @@ static void decompress_record(struct pstore_record *record)
 	}
 
 	/* Build new buffer for decompressed contents. */
-	decompressed = kmalloc(unzipped_len + record->ecc_notice_size,
+	decompressed = kvzalloc(unzipped_len + record->ecc_notice_size,
 			       GFP_KERNEL);
 	if (!decompressed) {
 		pr_err("decompression ran out of memory\n");
@@ -690,7 +691,7 @@ static void decompress_record(struct pstore_record *record)
 	       record->ecc_notice_size);
 
 	/* Swap out compresed contents with decompressed contents. */
-	kfree(record->buf);
+	kvfree(record->buf);
 	record->buf = decompressed;
 	record->size = unzipped_len;
 	record->compressed = false;
@@ -743,7 +744,7 @@ void pstore_get_backend_records(struct pstore_info *psi,
 		rc = pstore_mkfile(root, record);
 		if (rc) {
 			/* pstore_mkfile() did not take record, so free it. */
-			kfree(record->buf);
+			kvfree(record->buf);
 			kfree(record);
 			if (rc != -EEXIST || !quiet)
 				failed++;
