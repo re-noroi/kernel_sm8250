@@ -3288,7 +3288,7 @@
 			timeout < 0: reboot immediately
 			Format: <timeout>
 
-	panic_on_warn	panic() instead of WARN().  Useful to cause kdump
+	panic_on_warn=1	panic() instead of WARN().  Useful to cause kdump
 			on a WARN().
 
 	crash_kexec_post_notifiers
