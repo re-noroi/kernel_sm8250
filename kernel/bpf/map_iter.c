@@ -2,7 +2,7 @@
 /* Copyright (c) 2020 Facebook */
 #include <linux/bpf.h>
 
-s64 bpf_map_sum_elem_count(struct bpf_map *map)
+s64 bpf_map_sum_elem_count(const struct bpf_map *map)
 {
 	s64 *pcount;
 	s64 ret = 0;
