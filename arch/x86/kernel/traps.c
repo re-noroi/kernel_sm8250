@@ -595,7 +595,7 @@ dotraplinkage void notrace do_int3(struct pt_regs *regs, long error_code)
 
 	/*
 	 * Use ist_enter despite the fact that we don't use an IST stack.
-	 * We can be called from a kprobe in non-CONTEXT_KERNEL kernel
+	 * We can be called from a kprobe in non-CT_STATE_KERNEL kernel
 	 * mode or even during context tracking state changes.
 	 *
 	 * This means that we can't schedule.  That's okay.
