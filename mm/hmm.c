@@ -784,6 +784,7 @@ static const struct mm_walk_ops hmm_walk_ops = {
 	.pte_hole	= hmm_vma_walk_hole,
 	.hugetlb_entry	= NULL,
 	.test_walk	= NULL,
+	.walk_lock	= PGWALK_RDLOCK,
 };
 
 /*
