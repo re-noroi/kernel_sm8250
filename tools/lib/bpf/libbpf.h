@@ -87,6 +87,7 @@ int bpf_object__unpin_maps(struct bpf_object *obj, const char *path);
 int bpf_object__pin_programs(struct bpf_object *obj, const char *path);
 int bpf_object__unpin_programs(struct bpf_object *obj, const char *path);
 int bpf_object__pin(struct bpf_object *object, const char *path);
+int bpf_object__unpin(struct bpf_object *object, const char *path);
 void bpf_object__close(struct bpf_object *object);
 
 /* Load/unload object into/from kernel */
