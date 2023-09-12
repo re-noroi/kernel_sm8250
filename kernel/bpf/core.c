@@ -557,7 +557,11 @@ static __always_inline int bpf_tree_comp(void *key, struct latch_tree_node *n)
 
 	if (val < aux->ksym.start)
 		return -1;
-	if (val >= aux->ksym.end)
+	/* Ensure that we detect return addresses as part of the program, when
+	 * the final instruction is a call for a program part of the stack
+	 * trace. Therefore, do val > aux->ksym.end instead of val >= aux->ksym.end.
+	 */
+	if (val > aux->ksym.end)
 		return  1;
 
 	return 0;
