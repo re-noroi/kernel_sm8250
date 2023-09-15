@@ -677,6 +677,7 @@ void warn_slowpath_fmt_taint(const char *file, int line,
 		pr_warn(CUT_HERE);
 		__warn(file, line, __builtin_return_address(0), taint,
 		       NULL, NULL);
+		warn_rcu_exit(rcu);
 		return;
 	}
 
