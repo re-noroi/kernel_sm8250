@@ -2142,7 +2142,7 @@ static struct worker *create_worker(struct worker_pool *pool)
 {
 	struct worker *worker = NULL;
 	int id = -1;
-	char id_buf[16];
+	char id_buf[23];
 
 	/* ID is needed to determine kthread name */
 	id = ida_simple_get(&pool->worker_ida, 0, 0, GFP_KERNEL);
