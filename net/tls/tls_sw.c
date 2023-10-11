@@ -622,6 +622,7 @@ static struct sk_buff *tls_wait_data(struct sock *sk, int flags,
 	struct tls_context *tls_ctx = tls_get_ctx(sk);
 	struct tls_sw_context_rx *ctx = tls_sw_ctx_rx(tls_ctx);
 	struct sk_buff *skb;
+	int ret;
 	DEFINE_WAIT_FUNC(wait, woken_wake_function);
 
 	while (!(skb = ctx->recv_pkt)) {
@@ -649,9 +650,14 @@ static struct sk_buff *tls_wait_data(struct sock *sk, int flags,
 
 		add_wait_queue(sk_sleep(sk), &wait);
 		sk_set_bit(SOCKWQ_ASYNC_WAITDATA, sk);
-		sk_wait_event(sk, &timeo, ctx->recv_pkt != skb, &wait);
+		ret = sk_wait_event(sk, &timeo, ctx->recv_pkt != skb, &wait);
 		sk_clear_bit(SOCKWQ_ASYNC_WAITDATA, sk);
 		remove_wait_queue(sk_sleep(sk), &wait);
+
+		if (ret < 0) {
+			*err = ret;
+			return NULL;
+		}
 
 		/* Handle signals */
 		if (signal_pending(current)) {

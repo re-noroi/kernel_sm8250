@@ -1009,6 +1009,10 @@ bytes_ready:
 
 		timeo = sock_rcvtimeo(sk, nonblock);
 		data = bpf_wait_data(sk, psock, flags, timeo, &err);
+		if (data < 0) {
+			copied = data;
+			goto unlock;
+		}
 
 		if (data) {
 			if (!skb_queue_empty(&sk->sk_receive_queue)) {
@@ -1024,6 +1028,7 @@ bytes_ready:
 			copied = err;
 	}
 
+unlock:
 	release_sock(sk);
 	smap_release_sock(psock, sk);
 	return copied;
