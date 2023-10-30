@@ -5122,13 +5122,23 @@ int wlan_hdd_cfg80211_dump_station(struct wiphy *wiphy,
 {
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
 
 	errno = osif_vdev_sync_op_start(dev, &vdev_sync);
 	if (errno)
 		return errno;
 
+	errno = wlan_hdd_qmi_get_sync_resume(hdd_ctx, hdd_ctx->parent_dev);
+	if (errno) {
+		hdd_err("qmi sync resume failed: %d", errno);
+		goto end;
+	}
+
 	errno = __wlan_hdd_cfg80211_dump_station(wiphy, dev, idx, mac, sinfo);
 
+	wlan_hdd_qmi_put_suspend(hdd_ctx, hdd_ctx->parent_dev);
+
+end:
 	osif_vdev_sync_op_stop(vdev_sync);
 
 	return errno;
