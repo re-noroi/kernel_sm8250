@@ -261,9 +261,7 @@ void workingset_refault(struct page *page, void *shadow)
 
 	unpack_shadow(shadow, &memcgid, &pgdat, &eviction, &workingset);
 
-	/* Flush stats (and potentially sleep) before holding RCU read lock */
-	mem_cgroup_flush_stats_ratelimited();
-
+	VM_BUG_ON_PAGE(!PageLocked(page), page);
 	rcu_read_lock();
 	/*
 	 * Look up the memcg associated with the stored ID. It might
@@ -282,8 +280,15 @@ void workingset_refault(struct page *page, void *shadow)
 	 * configurations instead.
 	 */
 	memcg = mem_cgroup_from_id(memcgid);
-	if (!mem_cgroup_disabled() && !memcg)
-		goto out;
+	if (!mem_cgroup_disabled() && (!memcg || !mem_cgroup_tryget(memcg))) {
+		rcu_read_unlock();
+		return;
+	}
+	rcu_read_unlock();
+
+	/* Flush stats (and potentially sleep) outside the RCU read section */
+	mem_cgroup_flush_stats_ratelimited();
+
 	lruvec = mem_cgroup_lruvec(pgdat, memcg);
 	refault = atomic_long_read(&lruvec->inactive_age);
 
@@ -327,7 +332,7 @@ void workingset_refault(struct page *page, void *shadow)
 		inc_lruvec_state(lruvec, WORKINGSET_RESTORE);
 	}
 out:
-	rcu_read_unlock();
+	mem_cgroup_put(memcg);
 }
 
 /**
