@@ -109,6 +109,7 @@ struct bpf_map {
 	struct bpf_map_memory memory;
 	bool unpriv_array;
 	bool frozen; /* write-once; write-protected by freeze_mutex */
+	bool free_after_mult_rcu_gp;
 	int spin_lock_off; /* >=0 valid offset, <0 error */
 
 	/* The 3rd and 4th cacheline with misc members to avoid false sharing
@@ -116,7 +117,11 @@ struct bpf_map {
 	 */
 	atomic64_t refcnt ____cacheline_aligned;
 	atomic64_t usercnt;
-	struct work_struct work;
+	/* rcu is used before freeing and work is only used during freeing */
+	union {
+		struct work_struct work;
+		struct rcu_head rcu;
+	};
 	char name[BPF_OBJ_NAME_LEN];
 	struct mutex freeze_mutex;
 	atomic64_t writecnt;
