@@ -1243,6 +1243,11 @@ static void __spi_pump_messages(struct spi_controller *ctlr, bool in_kthread)
 			pm_runtime_put_noidle(ctlr->dev.parent);
 			dev_err(&ctlr->dev, "Failed to power device: %d\n",
 				ret);
+			spin_lock_irqsave(&ctlr->queue_lock, flags);
+			ctlr->busy = false;
+			spin_unlock_irqrestore(&ctlr->queue_lock, flags);
+			ctlr->cur_msg->status = ret;
+			spi_finalize_current_message(ctlr);
 			mutex_unlock(&ctlr->io_mutex);
 			return;
 		}
@@ -3633,4 +3638,3 @@ err0:
  * include needing to have boardinfo data structures be much more public.
  */
 postcore_initcall(spi_init);
-
