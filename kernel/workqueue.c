@@ -2153,6 +2153,11 @@ static struct worker *create_worker(struct worker_pool *pool)
 	spin_lock_irq(&pool->lock);
 	worker->pool->nr_workers++;
 	worker_enter_idle(worker);
+
+	/*
+	 * @worker is waiting on a completion in kthread() and will trigger hung
+	 * check if not woken up soon. wake it up explicitly.
+	 */
 	wake_up_process(worker->task);
 	spin_unlock_irq(&pool->lock);
 
