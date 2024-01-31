@@ -383,6 +383,8 @@ static const char *wq_affn_names[WQ_AFFN_NR_TYPES] = {
 	[WQ_AFFN_SYSTEM]		= "system",
 };
 
+static bool wq_topo_initialized __read_mostly = false;
+
 /*
  * Per-cpu work items which run for longer than the following threshold are
  * automatically considered CPU intensive and excluded from concurrency
@@ -1507,6 +1509,9 @@ static void wq_update_node_max_active(struct workqueue_struct *wq, int off_cpu)
 	int total_cpus, node;
 
 	lockdep_assert_held(&wq->mutex);
+
+	if (!wq_topo_initialized)
+		return;
 
 	if (off_cpu >= 0 && !cpumask_test_cpu(off_cpu, effective))
 		off_cpu = -1;
@@ -7378,6 +7383,8 @@ void __init workqueue_init_topology(void)
 	init_pod_type(&wq_pod_types[WQ_AFFN_SMT], cpus_share_smt);
 	init_pod_type(&wq_pod_types[WQ_AFFN_CACHE], cpus_share_cache);
 	init_pod_type(&wq_pod_types[WQ_AFFN_NUMA], cpus_share_numa);
+
+	wq_topo_initialized = true;
 
 	mutex_lock(&wq_pool_mutex);
 
