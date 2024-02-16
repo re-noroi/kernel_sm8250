@@ -55,7 +55,7 @@ config CONSTRUCTORS
 	depends on !UML
 
 config IRQ_WORK
-	bool
+	def_bool y if SMP
 
 config BUILDTIME_EXTABLE_SORT
 	bool
