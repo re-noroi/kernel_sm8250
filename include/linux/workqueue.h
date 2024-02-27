@@ -554,6 +554,9 @@ __alloc_workqueue_key(const char *fmt, unsigned int flags, int max_active,
         alloc_ordered_workqueue("%s", __WQ_LEGACY | WQ_MEM_RECLAIM | \
 				WQ_POWER_EFFICIENT, name)
 
+#define from_work(var, callback_work, work_fieldname)	\
+	container_of(callback_work, typeof(*var), work_fieldname)
+
 extern void destroy_workqueue(struct workqueue_struct *wq);
 
 struct workqueue_attrs *alloc_workqueue_attrs(gfp_t gfp_mask);
