@@ -416,7 +416,7 @@ static __always_inline void ct_kernel_enter(bool user, int offset) { }
 #define CREATE_TRACE_POINTS
 #include <trace/events/context_tracking.h>
 
-DEFINE_STATIC_KEY_FALSE(context_tracking_enabled);
+DEFINE_STATIC_KEY_FALSE_RO(context_tracking_enabled);
 EXPORT_SYMBOL_GPL(context_tracking_enabled);
 
 static bool context_tracking_recursion_enter(void)
