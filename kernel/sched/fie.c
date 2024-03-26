@@ -470,7 +470,7 @@ static void update_thermal_pressure(struct throt_data *t,
 		if (t->cap[i] < capped_freq)
 			capped_freq = t->cap[i];
 	}
-	arch_update_thermal_pressure(&t->cpus, capped_freq);
+	arch_update_hw_pressure(&t->cpus, capped_freq);
 }
 
 void fie_cpufreq_pressure(int cpu, unsigned int cap)

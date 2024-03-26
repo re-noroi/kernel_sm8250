@@ -1491,7 +1491,7 @@ TRACE_EVENT(sched_isolate,
 );
 
 
-DECLARE_TRACE(pelt_thermal_tp,
+DECLARE_TRACE(pelt_hw_tp,
 	TP_PROTO(struct rq *rq),
 	TP_ARGS(rq));
 
