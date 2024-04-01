@@ -722,10 +722,14 @@ int tg_nop(struct task_group *tg, void *data)
 }
 #endif
 
-static void set_load_weight(struct task_struct *p, bool update_load)
+static void set_load_weight(struct task_struct *p, bool update_load, int prio)
 {
-	int prio = p->static_prio - MAX_RT_PRIO;
 	struct load_weight lw;
+
+	/* Only fair priorities have a corresponding nice weight. */
+	if (rt_prio(prio))
+		prio = p->static_prio;
+	prio -= MAX_RT_PRIO;
 
 	if (task_has_idle_policy(p)) {
 		lw.weight = scale_load(WEIGHT_IDLEPRIO);
@@ -3493,7 +3497,6 @@ int sched_fork(unsigned long clone_flags, struct task_struct *p)
 			p->static_prio = NICE_TO_PRIO(0);
 
 		p->prio = p->normal_prio = p->static_prio;
-		set_load_weight(p, false);
 		p->se.custom_slice = 0;
 		p->se.slice = sysctl_sched_base_slice;
 
@@ -3511,6 +3514,8 @@ int sched_fork(unsigned long clone_flags, struct task_struct *p)
 	else
 		p->sched_class = &fair_sched_class;
 
+	/* The copied load weight can still contain the parent's PI boost. */
+	set_load_weight(p, false, p->static_prio);
 	init_entity_runnable_average(&p->se);
 
 #ifdef CONFIG_SCHED_INFO
@@ -5194,6 +5199,8 @@ void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
 			p->dl.dl_boosted = 0;
 		if (rt_prio(oldprio))
 			p->rt.timeout = 0;
+		if (!task_has_idle_policy(p))
+			set_load_weight(p, true, prio);
 	}
 
 	p->sched_class = next_class;
@@ -5253,9 +5260,16 @@ void set_user_nice(struct task_struct *p, long nice)
 		put_prev_task(rq, p);
 
 	p->static_prio = NICE_TO_PRIO(nice);
-	set_load_weight(p, true);
 	old_prio = p->prio;
 	p->prio = effective_prio(p);
+	if (!rt_prio(p->prio)) {
+		int inherited = rt_effective_prio(p, p->prio);
+
+		/* Only rt_mutex_setprio() may switch classes for PI. */
+		if (!rt_prio(inherited))
+			p->prio = inherited;
+	}
+	set_load_weight(p, true, p->prio);
 	delta = p->prio - old_prio;
 
 	if (queued) {
@@ -5563,7 +5577,6 @@ static void __setscheduler_params(struct task_struct *p,
 	 */
 	p->rt_priority = attr->sched_priority;
 	p->normal_prio = normal_prio(p);
-	set_load_weight(p, true);
 }
 
 /*
@@ -5879,6 +5892,7 @@ change:
 
 	if (!(attr->sched_flags & SCHED_FLAG_KEEP_PARAMS)) {
 		__setscheduler_params(p, attr);
+		set_load_weight(p, true, newprio);
 		p->sched_class = next_class;
 		p->prio = newprio;
 	}
@@ -7714,7 +7728,7 @@ void __init sched_init(void)
 		atomic_set(&rq->nr_iowait, 0);
 	}
 
-	set_load_weight(&init_task, false);
+	set_load_weight(&init_task, false, init_task.static_prio);
 	init_task.se.slice = sysctl_sched_base_slice;
 
 	/*
