@@ -381,11 +381,11 @@ int tick_cpu_dying(unsigned int cpu)
  */
 void tick_handover_do_timer(void)
 {
-	if (tick_do_timer_cpu == smp_processor_id()) {
+	if (READ_ONCE(tick_do_timer_cpu) == smp_processor_id()) {
 		int cpu = cpumask_first(cpu_online_mask);
 
-		tick_do_timer_cpu = (cpu < nr_cpu_ids) ? cpu :
-			TICK_DO_TIMER_NONE;
+		WRITE_ONCE(tick_do_timer_cpu, cpu < nr_cpu_ids ? cpu :
+			   TICK_DO_TIMER_NONE);
 	}
 }
 
