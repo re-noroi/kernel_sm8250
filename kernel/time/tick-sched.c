@@ -1305,7 +1305,7 @@ static enum hrtimer_restart tick_sched_timer(struct hrtimer *timer)
 	if (regs) {
 		tick_sched_handle(ts, regs);
 		if (rq_info.init == 1 && wake_callback &&
-				tick_do_timer_cpu == smp_processor_id()) {
+				READ_ONCE(tick_do_timer_cpu) == smp_processor_id()) {
 			/*
 			 * wakeup user if needed
 			 */
