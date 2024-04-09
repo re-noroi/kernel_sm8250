@@ -11,6 +11,7 @@
  * This code is licenced under the GPL version 2. For details see
  * kernel-base/COPYING.
  */
+#include <linux/compiler.h>
 #include <linux/cpu.h>
 #include <linux/err.h>
 #include <linux/hrtimer.h>
@@ -79,7 +80,7 @@ int tick_is_oneshot_available(void)
  */
 static void tick_periodic(int cpu)
 {
-	if (tick_do_timer_cpu == cpu) {
+	if (READ_ONCE(tick_do_timer_cpu) == cpu) {
 		write_seqlock(&jiffies_lock);
 
 		/* Keep track of the next tick event */
@@ -190,11 +191,11 @@ static void tick_setup_device(struct tick_device *td,
 		 * If no cpu took the do_timer update, assign it to
 		 * this cpu:
 		 */
-		if (tick_do_timer_cpu == TICK_DO_TIMER_BOOT) {
+		if (READ_ONCE(tick_do_timer_cpu) == TICK_DO_TIMER_BOOT) {
 			if (!tick_nohz_full_cpu(cpu))
-				tick_do_timer_cpu = cpu;
+				WRITE_ONCE(tick_do_timer_cpu, cpu);
 			else
-				tick_do_timer_cpu = TICK_DO_TIMER_NONE;
+				WRITE_ONCE(tick_do_timer_cpu, TICK_DO_TIMER_NONE);
 			tick_next_period = ktime_get();
 			tick_period = NSEC_PER_SEC / HZ;
 		}
@@ -367,8 +368,9 @@ EXPORT_SYMBOL_GPL(tick_broadcast_oneshot_control);
 /*
  * Transfer the do_timer job away from a dying cpu.
  *
- * Called with interrupts disabled. Not locking required. If
- * tick_do_timer_cpu is owned by this cpu, nothing can change it.
+ * Called with interrupts disabled. No locking required. If
+ * The timekeeper hands over its duty in stop_machine(), where no
+ * other CPU can concurrently change tick_do_timer_cpu.
  */
 void tick_handover_do_timer(void)
 {
