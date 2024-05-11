@@ -76,10 +76,12 @@ static __always_inline bool context_tracking_guest_enter(void)
 	return context_tracking_cpu_is_enabled();
 }
 
-static __always_inline void context_tracking_guest_exit(void)
+static __always_inline bool context_tracking_guest_exit(void)
 {
 	if (context_tracking_is_enabled())
 		__ct_user_exit(CONTEXT_GUEST);
+
+	return context_tracking_cpu_is_enabled();
 }
 
 #define CT_WARN_ON(cond) WARN_ON(context_tracking_is_enabled() && (cond))
@@ -93,8 +95,8 @@ static inline int exception_enter(void) { return 0; }
 static inline void exception_exit(enum ctx_state prev_ctx) { }
 static inline int ct_state(void) { return -1; }
 static inline int __ct_state(void) { return -1; }
-static inline bool context_tracking_guest_enter(void) { return false; }
-static inline void context_tracking_guest_exit(void) { }
+static __always_inline bool context_tracking_guest_enter(void) { return false; }
+static __always_inline bool context_tracking_guest_exit(void) { return false; }
 #define CT_WARN_ON(cond) do { } while (0)
 #endif /* !CONFIG_CONTEXT_TRACKING_USER */
 
@@ -123,12 +125,20 @@ static inline void guest_enter_irqoff(void)
 	 * we do with user-mode execution.
 	 */
 	if (!context_tracking_guest_enter())
-		rcu_virt_note_context_switch(smp_processor_id());
+		rcu_virt_note_context_switch();
 }
 
 static __always_inline void guest_exit_irqoff(void)
 {
-	context_tracking_guest_exit();
+	/*
+	 * Guest mode is treated as a quiescent state, see
+	 * guest_enter_irqoff() for more details.
+	 */
+	if (!context_tracking_guest_exit()) {
+		instrumentation_begin();
+		rcu_virt_note_context_switch();
+		instrumentation_end();
+	}
 
 	/* Flush the guest cputime we spent on the guest */
 	vtime_account_guest_exit();
