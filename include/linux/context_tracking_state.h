@@ -108,7 +108,7 @@ static inline bool context_tracking_is_enabled(void)
 	return static_branch_unlikely(&context_tracking_enabled);
 }
 
-static inline bool context_tracking_cpu_is_enabled(void)
+static __always_inline bool context_tracking_cpu_is_enabled(void)
 {
 	return __this_cpu_read(context_tracking.active);
 }
