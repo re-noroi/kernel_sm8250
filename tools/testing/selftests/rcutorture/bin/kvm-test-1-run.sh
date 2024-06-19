@@ -85,7 +85,16 @@ then
 else
 	cp $T/Kc1 $T/Kc2
 fi
-cat $T/Kc2 >> $resdir/ConfigFragment
+if test -r "$config_dir/CFcommon.$(uname -m)"
+then
+	echo " --- $config_dir/CFcommon.$(uname -m)" >> $resdir/ConfigFragment.input
+	cat < $config_dir/CFcommon.$(uname -m) >> $resdir/ConfigFragment.input
+	config_override.sh $T/Kc2 $config_dir/CFcommon.$(uname -m) > $T/Kc3
+	grep '#CHECK#' $config_dir/CFcommon.$(uname -m) >> $resdir/ConfigFragment
+else
+	cp $T/Kc2 $T/Kc3
+fi
+cat $T/Kc3 >> $resdir/ConfigFragment
 
 base_resdir=`echo $resdir | sed -e 's/\.[0-9]\+$//'`
 if test "$base_resdir" != "$resdir" && test -f $base_resdir/bzImage && test -f $base_resdir/vmlinux
