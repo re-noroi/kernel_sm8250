@@ -641,6 +641,11 @@ struct bpf_prog_aux {
 	struct bpf_func_info_aux *func_info_aux;
 };
 
+/* Stored after the padded entries of BPF_MAP_TYPE_PROG_ARRAY only. */
+struct bpf_prog_array_owner {
+	const struct btf_type *attach_func_proto;
+};
+
 struct bpf_array {
 	struct bpf_map map;
 	u32 elem_size;

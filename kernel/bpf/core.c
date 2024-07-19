@@ -1750,10 +1750,16 @@ DEFINE_SPINLOCK(bpf_prog_array_owner_lock);
 bool bpf_prog_array_compatible(struct bpf_array *array,
 			       const struct bpf_prog *fp)
 {
+	struct bpf_prog_array_owner *owner;
+	u32 entries;
 	bool ret;
 
 	if (fp->kprobe_override)
 		return false;
+
+	entries = array->map.unpriv_array ? array->index_mask + 1 :
+		  array->map.max_entries;
+	owner = (void *)(array->value + (u64)entries * array->elem_size);
 
 	spin_lock(&bpf_prog_array_owner_lock);
 	if (!array->owner_prog_type) {
@@ -1763,11 +1769,13 @@ bool bpf_prog_array_compatible(struct bpf_array *array,
 		array->owner_prog_type = fp->type;
 		array->owner_jited = fp->jited;
 		array->owner_attach_type = fp->expected_attach_type;
+		owner->attach_func_proto = fp->aux->attach_func_proto;
 		ret = true;
 	} else {
 		ret = array->owner_prog_type == fp->type &&
 		      array->owner_jited == fp->jited &&
-		      array->owner_attach_type == fp->expected_attach_type;
+		      array->owner_attach_type == fp->expected_attach_type &&
+		      owner->attach_func_proto == fp->aux->attach_func_proto;
 	}
 	spin_unlock(&bpf_prog_array_owner_lock);
 	return ret;

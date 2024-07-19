@@ -131,6 +131,9 @@ static struct bpf_map *array_map_alloc(union bpf_attr *attr)
 		}
 	}
 
+	if (attr->map_type == BPF_MAP_TYPE_PROG_ARRAY)
+		array_size += sizeof(struct bpf_prog_array_owner);
+
 	/* make sure there is no u32 overflow later in round_up() */
 	cost = array_size;
 	if (percpu)
