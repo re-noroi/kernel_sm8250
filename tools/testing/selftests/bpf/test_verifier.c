@@ -18465,6 +18465,40 @@ BPF_SOCK_ADDR_LOAD(msg_src_ip6, 3, REJECT,
 #undef CALLBACK_TYPE
 #undef MAIN_TYPE
 #undef BTF_TYPES
+
+/* Each branch reaches insn 4. Level 2 prints state before each insn. */
+#define LINKED_REGS_PATH \
+	"4: (77) r1 >>= 32\tR1_w=inv0 \t5: (bf) r0 = r1\t" \
+	"6: R0_w=inv0 R1_w=inv0 \t6: (95) exit"
+{
+	"linked register range propagation preserves subreg_def",
+	.insns = {
+		BPF_EMIT_CALL(BPF_FUNC_ktime_get_ns),
+		/* Keep r0 in the 32-bit range so w1 inherits its ID. */
+		BPF_ALU64_IMM(BPF_AND, BPF_REG_0, 0x7fffffff),
+		BPF_MOV32_REG(BPF_REG_1, BPF_REG_0),
+		BPF_JMP32_IMM(BPF_JLT, BPF_REG_0, 10, 0),
+		BPF_ALU64_IMM(BPF_RSH, BPF_REG_1, 32),
+		BPF_MOV64_REG(BPF_REG_0, BPF_REG_1),
+		BPF_EXIT_INSN(),
+	},
+	/* A lost subreg_def would insert high-half randomization here. */
+	.expected_insns = {
+		BPF_EMIT_CALL(INSN_IMM_MASK),
+		BPF_ALU64_IMM(BPF_AND, BPF_REG_0, 0x7fffffff),
+		BPF_MOV32_REG(BPF_REG_1, BPF_REG_0),
+		BPF_JMP32_IMM(BPF_JLT, BPF_REG_0, 10, 0),
+		BPF_ALU64_IMM(BPF_RSH, BPF_REG_1, 32),
+		BPF_MOV64_REG(BPF_REG_0, BPF_REG_1),
+		BPF_EXIT_INSN(),
+	},
+	.prog_type = BPF_PROG_TYPE_SOCKET_FILTER,
+	.flags = BPF_F_TEST_RND_HI32,
+	.result = VERBOSE_ACCEPT,
+	.errstr = LINKED_REGS_PATH "\t" LINKED_REGS_PATH,
+	.retval = 0,
+},
+#undef LINKED_REGS_PATH
 };
 
 static int probe_filter_length(const struct bpf_insn *fp)
@@ -18873,7 +18907,7 @@ out:
 }
 
 static int do_prog_test_run(int fd_prog, bool unpriv, uint32_t expected_val,
-			    void *data, size_t size_data)
+			    void *data, size_t size_data, bool required)
 {
 	__u8 tmp[TEST_DATA_LEN << 2];
 	__u32 size_tmp = sizeof(tmp);
@@ -18886,7 +18920,7 @@ static int do_prog_test_run(int fd_prog, bool unpriv, uint32_t expected_val,
 				tmp, &size_tmp, &retval, NULL);
 	if (unpriv)
 		set_admin(false);
-	if (err && errno != 524/*ENOTSUPP*/ && errno != EPERM) {
+	if (err && (required || (errno != 524/*ENOTSUPP*/ && errno != EPERM))) {
 		printf("Unexpected bpf_prog_test_run error ");
 		return err;
 	}
@@ -19189,7 +19223,7 @@ static void do_test_single(struct bpf_test *test, bool unpriv,
 		pflags |= BPF_F_STRICT_ALIGNMENT;
 	if (test->flags & F_NEEDS_EFFICIENT_UNALIGNED_ACCESS)
 		pflags |= BPF_F_ANY_ALIGNMENT;
-	pflags |= test->flags & BPF_F_TEST_STATE_FREQ;
+	pflags |= test->flags & (BPF_F_TEST_STATE_FREQ | BPF_F_TEST_RND_HI32);
 
 	expected_ret = unpriv && test->result_unpriv != UNDEF ?
 		       test->result_unpriv : test->result;
@@ -19208,6 +19242,8 @@ static void do_test_single(struct bpf_test *test, bool unpriv,
 		attr.log_level = 2;
 	else
 		attr.log_level = 4;
+	if (pflags & BPF_F_TEST_RND_HI32)
+		attr.log_level |= 2;
 	attr.prog_flags = pflags;
 
 	if (test->btf_types[0] != 0) {
@@ -19282,7 +19318,8 @@ static void do_test_single(struct bpf_test *test, bool unpriv,
 				test->retval_unpriv : test->retval;
 
 			err = do_prog_test_run(fd_prog, unpriv, expected_val,
-					       test->data, sizeof(test->data));
+					       test->data, sizeof(test->data),
+					       pflags & BPF_F_TEST_RND_HI32);
 			if (err)
 				run_errs++;
 			else
@@ -19297,7 +19334,8 @@ static void do_test_single(struct bpf_test *test, bool unpriv,
 
 			err = do_prog_test_run(fd_prog, unpriv, expected_val,
 					       test->retvals[i].data,
-					       sizeof(test->retvals[i].data));
+					       sizeof(test->retvals[i].data),
+					       pflags & BPF_F_TEST_RND_HI32);
 			if (err) {
 				printf("(run %d/%d) ", i + 1, test->runs);
 				run_errs++;
@@ -19377,6 +19415,9 @@ static void get_unpriv_disabled()
 
 static bool test_as_unpriv(struct bpf_test *test)
 {
+	/* Reading the translated program requires privilege. */
+	if (test->flags & BPF_F_TEST_RND_HI32)
+		return false;
 #ifndef CONFIG_HAVE_EFFICIENT_UNALIGNED_ACCESS
 	/* Some architectures have strict alignment requirements. In
 	 * that case, the BPF verifier detects if a program has
