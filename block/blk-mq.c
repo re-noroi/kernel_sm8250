@@ -257,6 +257,8 @@ EXPORT_SYMBOL_GPL(blk_mq_quiesce_queue);
 void blk_mq_unquiesce_queue(struct request_queue *q)
 {
 	blk_queue_flag_clear(QUEUE_FLAG_QUIESCED, q);
+	/* Order the flag clear before checking for newly queued work. */
+	smp_mb();
 
 	/* dispatch requests which are inserted during quiescing */
 	blk_mq_run_hw_queues(q, true);
@@ -1472,8 +1474,17 @@ bool blk_mq_run_hw_queue(struct blk_mq_hw_ctx *hctx, bool async)
 	 * quiesced.
 	 */
 	hctx_lock(hctx, &srcu_idx);
-	need_run = !blk_queue_quiesced(hctx->queue) &&
-		blk_mq_hctx_has_pending(hctx);
+	if (unlikely(blk_queue_quiesced(hctx->queue))) {
+		/*
+		 * Pair with blk_mq_unquiesce_queue(): either it sees our
+		 * insertion or we see the queue running on the recheck.
+		 */
+		smp_mb();
+		need_run = !blk_queue_quiesced(hctx->queue) &&
+			blk_mq_hctx_has_pending(hctx);
+	} else {
+		need_run = blk_mq_hctx_has_pending(hctx);
+	}
 	hctx_unlock(hctx, srcu_idx);
 
 	if (need_run) {
