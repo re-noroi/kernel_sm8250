@@ -75,6 +75,9 @@
 #ifndef ASSERT_EXCLUSIVE_WRITER
 #define ASSERT_EXCLUSIVE_WRITER(var) do { } while (0)
 #endif
+#ifndef ASSERT_EXCLUSIVE_WRITER_SCOPED
+#define ASSERT_EXCLUSIVE_WRITER_SCOPED(var) do { } while (0)
+#endif
 #ifndef ASSERT_EXCLUSIVE_ACCESS
 #define ASSERT_EXCLUSIVE_ACCESS(var) do { } while (0)
 #endif
