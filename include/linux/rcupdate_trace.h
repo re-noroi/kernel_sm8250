@@ -10,6 +10,7 @@
 
 #include <linux/sched.h>
 #include <linux/rcupdate.h>
+#include <linux/cleanup.h>
 
 extern struct lockdep_map rcu_trace_lock_map;
 
@@ -90,5 +91,9 @@ void rcu_barrier_tasks_trace(void);
 struct task_struct *get_rcu_tasks_trace_gp_kthread(void);
 
 #endif /* #ifdef CONFIG_TASKS_TRACE_RCU */
+
+DEFINE_LOCK_GUARD_0(rcu_tasks_trace,
+	rcu_read_lock_trace(),
+	rcu_read_unlock_trace())
 
 #endif /* __LINUX_RCUPDATE_TRACE_H */
