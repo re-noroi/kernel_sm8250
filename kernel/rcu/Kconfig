@@ -17,7 +17,7 @@ config TREE_RCU
 
 config PREEMPT_RCU
 	bool
-	default y if PREEMPT
+	default y if (PREEMPT || PREEMPT_RT)
 	select TREE_RCU
 	help
 	  This option selects the RCU implementation that is
