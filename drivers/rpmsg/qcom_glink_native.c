@@ -183,6 +183,14 @@ enum {
 	GLINK_STATE_CLOSING,
 };
 
+enum glink_intent_state {
+	GLINK_INTENT_IDLE,
+	GLINK_INTENT_PENDING,
+	GLINK_INTENT_GRANTED,
+	GLINK_INTENT_DENIED,
+	GLINK_INTENT_CLOSED,
+};
+
 /**
  * struct glink_channel - internal representation of a channel
  * @rpdev:	rpdev reference, only used for primary endpoints
@@ -204,8 +212,7 @@ enum {
  * @open_ack:	completed once remote has acked the open-request
  * @open_req:	completed once open-request has been received
  * @intent_req_lock: Synchronises multiple intent requests
- * @intent_req_result: Result of intent request
- * @intent_req_comp: Status of intent request completion
+ * @intent_req_comp: Request state; remote close is terminal
  * @intent_req_event: Waitqueue for @intent_req_comp
  */
 struct glink_channel {
@@ -239,7 +246,6 @@ struct glink_channel {
 	struct completion open_req;
 
 	struct mutex intent_req_lock;
-	bool intent_req_result;
 	bool channel_ready;
 	atomic_t intent_req_comp;
 	wait_queue_head_t intent_req_event;
@@ -292,7 +298,7 @@ static struct glink_channel *qcom_glink_alloc_channel(struct qcom_glink *glink,
 
 	init_completion(&channel->open_req);
 	init_completion(&channel->open_ack);
-	atomic_set(&channel->intent_req_comp, 0);
+	atomic_set(&channel->intent_req_comp, GLINK_INTENT_IDLE);
 	init_waitqueue_head(&channel->intent_req_event);
 
 	INIT_LIST_HEAD(&channel->done_intents);
@@ -429,9 +435,16 @@ static void qcom_glink_send_read_notify(struct qcom_glink *glink)
 	mbox_client_txdone(glink->mbox_chan, 0);
 }
 
-static int qcom_glink_tx(struct qcom_glink *glink,
-			 const void *hdr, size_t hlen,
-			 const void *data, size_t dlen, bool wait)
+static bool qcom_glink_intent_closed(struct glink_channel *channel)
+{
+	return channel &&
+	       atomic_read(&channel->intent_req_comp) == GLINK_INTENT_CLOSED;
+}
+
+static int __qcom_glink_tx(struct qcom_glink *glink,
+			   const void *hdr, size_t hlen,
+			   const void *data, size_t dlen, bool wait,
+			   struct glink_channel *intent_req)
 {
 	unsigned int tlen = hlen + dlen;
 	unsigned long flags;
@@ -446,7 +459,14 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 
 	spin_lock_irqsave(&glink->tx_lock, flags);
 
-	while (qcom_glink_tx_avail(glink) < tlen) {
+	for (;;) {
+		if (qcom_glink_intent_closed(intent_req)) {
+			ret = -ECANCELED;
+			goto out;
+		}
+		if (qcom_glink_tx_avail(glink) >= tlen)
+			break;
+
 		if (!wait) {
 			ret = -EAGAIN;
 			goto out;
@@ -461,8 +481,10 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 		spin_unlock_irqrestore(&glink->tx_lock, flags);
 
 		wait_event_timeout(glink->tx_avail_notify,
-				   (qcom_glink_tx_avail(glink) >= tlen
-				   || atomic_read(&glink->in_reset)), 10 * HZ);
+				   qcom_glink_tx_avail(glink) >= tlen ||
+				   atomic_read(&glink->in_reset) ||
+				   qcom_glink_intent_closed(intent_req),
+				   10 * HZ);
 
 		spin_lock_irqsave(&glink->tx_lock, flags);
 
@@ -475,6 +497,10 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 			glink->sent_read_notify = false;
 	}
 
+	/* Serialize request publication with remote close under tx_lock. */
+	if (intent_req)
+		atomic_set(&intent_req->intent_req_comp, GLINK_INTENT_PENDING);
+
 	qcom_glink_tx_write(glink, hdr, hlen, data, dlen);
 
 	mbox_send_message(glink->mbox_chan, NULL);
@@ -484,6 +510,13 @@ out:
 	spin_unlock_irqrestore(&glink->tx_lock, flags);
 
 	return ret;
+}
+
+static int qcom_glink_tx(struct qcom_glink *glink,
+			 const void *hdr, size_t hlen,
+			 const void *data, size_t dlen, bool wait)
+{
+	return __qcom_glink_tx(glink, hdr, hlen, data, dlen, wait, NULL);
 }
 
 static int qcom_glink_send_version(struct qcom_glink *glink)
@@ -534,8 +567,8 @@ static void qcom_glink_handle_intent_req_ack(struct qcom_glink *glink,
 		return;
 	}
 
-	channel->intent_req_result = granted;
-	atomic_inc(&channel->intent_req_comp);
+	atomic_cmpxchg(&channel->intent_req_comp, GLINK_INTENT_PENDING,
+		       granted ? GLINK_INTENT_GRANTED : GLINK_INTENT_DENIED);
 	wake_up(&channel->intent_req_event);
 	CH_INFO(channel, "\n");
 	qcom_glink_channel_ref_put(channel);
@@ -1557,29 +1590,32 @@ static int qcom_glink_request_intent(struct qcom_glink *glink,
 
 	mutex_lock(&channel->intent_req_lock);
 
-	atomic_set(&channel->intent_req_comp, 0);
-
 	cmd.id = RPM_CMD_RX_INTENT_REQ;
 	cmd.cid = channel->lcid;
 	cmd.size = size;
 
 	CH_INFO(channel, "size:%zd\n", size);
 
-	ret = qcom_glink_tx(glink, &cmd, sizeof(cmd), NULL, 0, true);
+	ret = __qcom_glink_tx(glink, &cmd, sizeof(cmd), NULL, 0, true,
+			      channel);
 	if (ret)
 		goto unlock;
 
 	ret = wait_event_timeout(channel->intent_req_event,
-				 atomic_read(&channel->intent_req_comp) ||
+				 atomic_read(&channel->intent_req_comp) !=
+				 GLINK_INTENT_PENDING ||
 				 atomic_read(&glink->in_reset), 10 * HZ);
 	if (!ret) {
 		dev_err(glink->dev, "intent request timed out\n");
+		atomic_cmpxchg(&channel->intent_req_comp, GLINK_INTENT_PENDING,
+			       GLINK_INTENT_IDLE);
 		ret = -ETIMEDOUT;
 	} else if (atomic_read(&glink->in_reset)) {
 		CH_INFO(channel, "ssr detected\n");
 		ret = -ECONNRESET;
 	} else {
-		ret = channel->intent_req_result ? 0 : -ECANCELED;
+		ret = atomic_read(&channel->intent_req_comp) ==
+			GLINK_INTENT_GRANTED ? 0 : -ECANCELED;
 	}
 
 unlock:
@@ -1775,7 +1811,9 @@ static int qcom_glink_rx_open(struct qcom_glink *glink, unsigned int rcid,
 
 	spin_lock_irqsave(&glink->idr_lock, flags);
 	idr_for_each_entry(&glink->lcids, channel, lcid) {
-		if (!strcmp(channel->name, name))
+		/* The previous instance may still be awaiting CLOSE_ACK. */
+		if (!qcom_glink_intent_closed(channel) &&
+		    !strcmp(channel->name, name))
 			break;
 	}
 	spin_unlock_irqrestore(&glink->idr_lock, flags);
@@ -1856,6 +1894,12 @@ static void qcom_glink_rx_close(struct qcom_glink *glink, unsigned int rcid)
 	if (WARN(!channel, "close request on unknown channel\n"))
 		return;
 	CH_INFO(channel, "\n");
+
+	spin_lock_irqsave(&glink->tx_lock, flags);
+	atomic_set(&channel->intent_req_comp, GLINK_INTENT_CLOSED);
+	spin_unlock_irqrestore(&glink->tx_lock, flags);
+	wake_up_all(&glink->tx_avail_notify);
+	wake_up(&channel->intent_req_event);
 
 	/* cancel pending rx_done work */
 	kthread_cancel_work_sync(&channel->intent_work);
