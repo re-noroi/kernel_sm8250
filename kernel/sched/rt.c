@@ -1862,8 +1862,11 @@ static int find_lowest_rq(struct task_struct *task)
 	return -1;
 }
 
+static struct task_struct *pick_next_pushable_task(struct rq *rq);
+
 /* Will lock the rq it finds */
-static struct rq *find_lock_lowest_rq(struct task_struct *task, struct rq *rq)
+static struct rq *__find_lock_lowest_rq(struct task_struct *task,
+					  struct rq *rq, bool push)
 {
 	struct rq *lowest_rq = NULL;
 	int tries;
@@ -1901,7 +1904,8 @@ static struct rq *find_lock_lowest_rq(struct task_struct *task, struct rq *rq)
 				     task_running(rq, task) ||
 				     task->sched_class != &rt_sched_class ||
 				     is_migration_disabled(task) ||
-				     !task_on_rq_queued(task))) {
+				     !task_on_rq_queued(task) ||
+				     (push && task != pick_next_pushable_task(rq)))) {
 
 				double_unlock_balance(rq, lowest_rq);
 				lowest_rq = NULL;
@@ -1919,6 +1923,11 @@ static struct rq *find_lock_lowest_rq(struct task_struct *task, struct rq *rq)
 	}
 
 	return lowest_rq;
+}
+
+static struct rq *find_lock_lowest_rq(struct task_struct *task, struct rq *rq)
+{
+	return __find_lock_lowest_rq(task, rq, false);
 }
 
 static struct task_struct *pick_next_pushable_task(struct rq *rq)
@@ -1981,7 +1990,7 @@ retry:
 	get_task_struct(next_task);
 
 	/* find_lock_lowest_rq locks the rq if found */
-	lowest_rq = find_lock_lowest_rq(next_task, rq);
+	lowest_rq = __find_lock_lowest_rq(next_task, rq, true);
 	if (!lowest_rq) {
 		struct task_struct *task;
 		/*
