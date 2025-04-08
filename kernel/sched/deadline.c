@@ -2061,8 +2061,11 @@ static int find_later_rq(struct task_struct *task)
 	return -1;
 }
 
+static struct task_struct *pick_next_pushable_dl_task(struct rq *rq);
+
 /* Locks the rq it finds */
-static struct rq *find_lock_later_rq(struct task_struct *task, struct rq *rq)
+static struct rq *__find_lock_later_rq(struct task_struct *task,
+					  struct rq *rq, bool push)
 {
 	struct rq *later_rq = NULL;
 	int tries;
@@ -2095,7 +2098,8 @@ static struct rq *find_lock_later_rq(struct task_struct *task, struct rq *rq)
 				     task_running(rq, task) ||
 				     task->sched_class != &dl_sched_class ||
 				     is_migration_disabled(task) ||
-				     !task_on_rq_queued(task))) {
+				     !task_on_rq_queued(task) ||
+				     (push && task != pick_next_pushable_dl_task(rq)))) {
 				double_unlock_balance(rq, later_rq);
 				later_rq = NULL;
 				break;
@@ -2118,6 +2122,11 @@ static struct rq *find_lock_later_rq(struct task_struct *task, struct rq *rq)
 	}
 
 	return later_rq;
+}
+
+static struct rq *find_lock_later_rq(struct task_struct *task, struct rq *rq)
+{
+	return __find_lock_later_rq(task, rq, false);
 }
 
 static struct task_struct *pick_next_pushable_dl_task(struct rq *rq)
@@ -2181,7 +2190,7 @@ retry:
 	get_task_struct(next_task);
 
 	/* Will lock the rq it'll find */
-	later_rq = find_lock_later_rq(next_task, rq);
+	later_rq = __find_lock_later_rq(next_task, rq, true);
 	if (!later_rq) {
 		struct task_struct *task;
 
