@@ -1582,6 +1582,7 @@ rcu_torture_writer(void *arg)
 			rgo_size = cur_ops->poll_active_full;
 	}
 
+
 	// If the system is still booting, let it finish.
 	j = jiffies;
 	while (!torture_must_stop() && !rcu_inkernel_boot_has_ended()) {
