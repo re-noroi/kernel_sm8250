@@ -6255,8 +6255,6 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 	if (!thresh)
 		return;
 
-	rcu_read_lock();
-
 	for_each_pool(pool, pi) {
 		unsigned long pool_ts, touched, ts;
 
@@ -6295,8 +6293,6 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 				jiffies_to_msecs(now - pool_ts) / 1000);
 		}
 	}
-
-	rcu_read_unlock();
 
 	if (lockup_detected)
 		show_workqueue_state();
