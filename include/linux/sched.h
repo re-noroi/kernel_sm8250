@@ -1729,10 +1729,15 @@ current_restore_flags(unsigned long orig_flags, unsigned long flags)
 extern int cpuset_cpumask_can_shrink(const struct cpumask *cur, const struct cpumask *trial);
 extern int task_can_attach(struct task_struct *p, const struct cpumask *cs_effective_cpus);
 #ifdef CONFIG_SMP
+/* Both require pi_lock; the locked variant also requires the rq lock. */
+void do_set_cpus_allowed_locked(struct task_struct *p, const struct cpumask *new_mask);
 extern void do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask);
 extern int set_cpus_allowed_ptr(struct task_struct *p, const struct cpumask *new_mask);
 extern bool cpupri_check_rt(void);
 #else
+static inline void do_set_cpus_allowed_locked(struct task_struct *p, const struct cpumask *new_mask)
+{
+}
 static inline void do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask)
 {
 }
