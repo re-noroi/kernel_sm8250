@@ -1833,16 +1833,18 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 
 static void migrate_disable_switch(struct rq *rq, struct task_struct *p)
 {
+	struct rq_flags rf;
+
 	if (likely(!p->migration_disabled))
 		return;
 
 	if (p->cpus_ptr != &p->cpus_allowed)
 		return;
 
-	/*
-	 * Violates locking rules! see comment in __do_set_cpus_allowed().
-	 */
+	rq = task_rq_lock(p, &rf);
+	update_rq_clock(rq);
 	__do_set_cpus_allowed(p, cpumask_of(rq->cpu), SCA_MIGRATE_DISABLE);
+	task_rq_unlock(rq, p, &rf);
 }
 
 void migrate_disable(void)
@@ -2238,14 +2240,7 @@ __do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask,
 	struct rq *rq = task_rq(p);
 	bool queued, running;
 
-	/*
-	 * Switch-out cannot take p->pi_lock under the rq lock. The wakeup
-	 * path waits for on_cpu to clear before selecting a destination.
-	 */
-	if (flags & SCA_MIGRATE_DISABLE)
-		WARN_ON_ONCE(!p->on_cpu);
-	else
-		lockdep_assert_held(&p->pi_lock);
+	lockdep_assert_held(&p->pi_lock);
 
 	queued = task_on_rq_queued(p);
 	running = task_current(rq, p);
@@ -5235,6 +5230,7 @@ static void __sched notrace __schedule(bool preempt)
 
 	local_irq_disable();
 	rcu_note_context_switch(preempt);
+	migrate_disable_switch(rq, prev);
 
 	/*
 	 * Make sure that signal_pending_state()->signal_pending() below
@@ -5326,7 +5322,6 @@ static void __sched notrace __schedule(bool preempt)
 		 */
 		++*switch_count;
 
-		migrate_disable_switch(rq, prev);
 		psi_sched_switch(prev, next, !task_on_rq_queued(prev) ||
 				prev->se.sched_delayed);
 
