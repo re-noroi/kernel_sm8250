@@ -2514,7 +2514,7 @@ static int cpufreq_boost_set_sw(int state)
 int cpufreq_boost_trigger_state(int state)
 {
 	unsigned long flags;
-	int ret = 0;
+	int ret = -EOPNOTSUPP;
 
 	/*
 	 * Don't compare 'cpufreq_driver->boost_enabled' with 'state' here to
