@@ -46,7 +46,6 @@ do
 		TORTURE_SUITE="`cat $i/../torture_suite`" ; export TORTURE_SUITE
 		configfile=`echo $i | sed -e 's,^.*/,,'`
 		rm -f $i/console.log.*.diags $i/ConfigFragment.diags
-		if test -f "$i/console.log"
 		case "${TORTURE_SUITE}" in
 		X*)
 			;;
@@ -81,6 +80,10 @@ do
 				cat $i/Warnings
 			fi
 		else
+			if test -f "$i/qemu-retval" && test "`cat $i/qemu-retval`" -eq 137
+			then
+				echo "Summary: Potential hang (QEMU killed)"
+			fi
 			if test -f "$i/buildonly"
 			then
 				echo Build-only run, no boot/test
