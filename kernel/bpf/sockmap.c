@@ -741,7 +741,7 @@ static int bpf_tcp_ingress(struct sock *sk, int apply_bytes,
 
 	if (!err) {
 		list_add_tail(&r->list, &psock->ingress);
-		sk->sk_data_ready(sk);
+		READ_ONCE(sk->sk_data_ready)(sk);
 	} else {
 		free_start_sg(sk, r, true);
 		kfree(r);
@@ -1303,7 +1303,7 @@ static int smap_do_ingress(struct smap_psock *psock, struct sk_buff *skb)
 	r->sg_end = num_sg == MAX_SKB_FRAGS ? 0 : num_sg;
 	r->skb = skb;
 	list_add_tail(&r->list, &psock->ingress);
-	sk->sk_data_ready(sk);
+	READ_ONCE(sk->sk_data_ready)(sk);
 	return copied;
 }
 
@@ -1463,8 +1463,8 @@ static void smap_stop_sock(struct smap_psock *psock, struct sock *sk)
 {
 	if (!psock->strp_enabled)
 		return;
-	sk->sk_data_ready = psock->save_data_ready;
-	sk->sk_write_space = psock->save_write_space;
+	WRITE_ONCE(sk->sk_data_ready, psock->save_data_ready);
+	WRITE_ONCE(sk->sk_write_space, psock->save_write_space);
 	psock->save_data_ready = NULL;
 	psock->save_write_space = NULL;
 	strp_stop(&psock->strp);
@@ -1573,8 +1573,8 @@ static void smap_start_sock(struct smap_psock *psock, struct sock *sk)
 		return;
 	psock->save_data_ready = sk->sk_data_ready;
 	psock->save_write_space = sk->sk_write_space;
-	sk->sk_data_ready = smap_data_ready;
-	sk->sk_write_space = smap_write_space;
+	WRITE_ONCE(sk->sk_data_ready, smap_data_ready);
+	WRITE_ONCE(sk->sk_write_space, smap_write_space);
 	psock->strp_enabled = true;
 }
 
