@@ -5614,6 +5614,20 @@ static inline int __rt_effective_prio(struct task_struct *pi_task, int prio)
 	return prio;
 }
 
+static inline void __setscheduler_dl_pi(struct task_struct *p, int policy,
+					int *queue_flags)
+{
+	/* A policy change can leave the holder boosted by a DL donor. */
+	if (dl_prio(p->prio) && !dl_policy(policy)) {
+		struct task_struct *pi_task = rt_mutex_get_top_task(p);
+
+		if (pi_task) {
+			p->dl.pi_se = pi_task->dl.pi_se;
+			*queue_flags |= ENQUEUE_REPLENISH;
+		}
+	}
+}
+
 static inline int rt_effective_prio(struct task_struct *p, int prio)
 {
 	struct task_struct *pi_task = rt_mutex_get_top_task(p);
@@ -5755,6 +5769,9 @@ out_unlock:
 	raw_spin_unlock(&rq->lock);
 }
 #else
+static inline void __setscheduler_dl_pi(struct task_struct *p, int policy,
+					int *queue_flags) { }
+
 static inline int rt_effective_prio(struct task_struct *p, int prio)
 {
 	return prio;
@@ -6430,6 +6447,7 @@ change:
 		set_load_weight(p, true, newprio);
 		p->sched_class = next_class;
 		p->prio = newprio;
+		__setscheduler_dl_pi(p, policy, &queue_flags);
 	}
 	__setscheduler_uclamp(p, attr);
 
