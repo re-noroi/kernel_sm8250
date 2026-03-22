@@ -6286,8 +6286,37 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 				ts = cpu_touched;
 		}
 
-		/* did we stall? */
+		/*
+		 * Did we stall?
+		 *
+		 * Do a lockless check first. On weakly ordered
+		 * architectures, the lockless check can observe a
+		 * reordering between worklist insert_work() and
+		 * last_progress_ts update from __queue_work(). Since
+		 * __queue_work() is a much hotter path than the timer
+		 * function, we handle false positive here by reading
+		 * last_progress_ts again with pool->lock held.
+		 */
 		if (time_after(now, ts + thresh)) {
+			unsigned long flags;
+
+			spin_lock_irqsave(&pool->lock, flags);
+			pool_ts = pool->last_progress_ts;
+			if (time_after(pool_ts, touched))
+				ts = pool_ts;
+			else
+				ts = touched;
+			if (pool->cpu >= 0) {
+				unsigned long cpu_touched =
+					READ_ONCE(per_cpu(wq_watchdog_touched_cpu,
+							  pool->cpu));
+				if (time_after(cpu_touched, ts))
+					ts = cpu_touched;
+			}
+			spin_unlock_irqrestore(&pool->lock, flags);
+			if (!time_after(now, ts + thresh))
+				continue;
+
 			lockup_detected = true;
 			pr_emerg("BUG: workqueue lockup - pool");
 			pr_cont_pool_info(pool);
