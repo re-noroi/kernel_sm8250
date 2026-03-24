@@ -2710,7 +2710,7 @@ static int check_stack_write_var_off(struct bpf_verifier_env *env,
 	/* Variable offset writes destroy any spilled pointers in range. */
 	for (i = min_off; i < max_off; i++) {
 		u8 new_type, *stype;
-		int slot, spi;
+		int slot, spi, j;
 
 		slot = -i - 1;
 		spi = slot / BPF_REG_SIZE;
@@ -2735,6 +2735,10 @@ static int check_stack_write_var_off(struct bpf_verifier_env *env,
 
 		/* Erase all spilled pointers. */
 		state->stack[spi].spilled_ptr.type = NOT_INIT;
+		/* Scrub slots if variable-offset stack write goes over spilled pointers. */
+		if (is_spilled_reg(&state->stack[spi]))
+			for (j = 0; j < BPF_REG_SIZE; j++)
+				scrub_spilled_slot(&state->stack[spi].slot_type[j]);
 
 		/* Update the slot type. */
 		new_type = STACK_MISC;
