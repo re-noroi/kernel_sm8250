@@ -6552,6 +6552,8 @@ reject:
 			dst_reg->var_off = ptr_reg->var_off;
 			dst_reg->off = ptr_reg->off + smin_val;
 			dst_reg->raw = ptr_reg->raw;
+			if (reg_is_pkt_pointer(dst_reg) && dst_reg->range < 0)
+				memset(&dst_reg->raw, 0, sizeof(dst_reg->raw));
 			break;
 		}
 		/* A new variable offset is created.  Note that off_reg->off
@@ -6615,6 +6617,8 @@ reject:
 			dst_reg->id = ptr_reg->id;
 			dst_reg->off = ptr_reg->off - smin_val;
 			dst_reg->raw = ptr_reg->raw;
+			if (reg_is_pkt_pointer(dst_reg) && dst_reg->range < 0)
+				memset(&dst_reg->raw, 0, sizeof(dst_reg->raw));
 			break;
 		}
 		/* A new variable offset is created.  If the subtrahend is known
@@ -6644,7 +6648,7 @@ reject:
 		if (reg_is_pkt_pointer(ptr_reg)) {
 			dst_reg->id = ++env->id_gen;
 			/* something was added to pkt_ptr, set range to zero */
-			if (smin_val < 0)
+			if ((!known && smin_val < 0) || dst_reg->range < 0)
 				memset(&dst_reg->raw, 0, sizeof(dst_reg->raw));
 		}
 		break;
