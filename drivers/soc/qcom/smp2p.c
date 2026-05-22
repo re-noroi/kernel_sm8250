@@ -241,6 +241,7 @@ static void qcom_smp2p_negotiate(struct qcom_smp2p *smp2p)
 static void qcom_smp2p_notify_in(struct qcom_smp2p *smp2p)
 {
 	struct smp2p_smem_item *in = smp2p->in;
+	u16 valid_entries = READ_ONCE(in->valid_entries);
 	struct smp2p_entry *entry;
 	unsigned long status;
 	int irq_pin;
@@ -249,7 +250,7 @@ static void qcom_smp2p_notify_in(struct qcom_smp2p *smp2p)
 	int i;
 
 	/* Match newly created entries */
-	for (i = smp2p->valid_entries; i < in->valid_entries; i++) {
+	for (i = smp2p->valid_entries; i < valid_entries; i++) {
 		list_for_each_entry(entry, &smp2p->inbound, node) {
 			memcpy(buf, in->entries[i].name, sizeof(buf));
 			if (!strcmp(buf, entry->name)) {
