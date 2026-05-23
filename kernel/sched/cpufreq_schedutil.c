@@ -13,6 +13,9 @@
 #include "sched.h"
 
 #define IOWAIT_BOOST_MIN	(SCHED_CAPACITY_SCALE / 8)
+#define SUGOV_DVFS_HEADROOM_FACTOR_LITTLE	1280
+#define SUGOV_DVFS_HEADROOM_FACTOR_MID		1228
+#define SUGOV_DVFS_HEADROOM_FACTOR_PRIME	1126
 
 struct sugov_tunables {
 	struct gov_attr_set	attr_set;
@@ -43,12 +46,10 @@ struct sugov_policy {
 	bool			need_freq_update;
 
 	unsigned long		dvfs_capacity;
+	unsigned int		dvfs_headroom_factor;
 	/*
-	 * Double-buffered headroom LUT: sugov_build_dvfs_headroom_lut()
-	 * always builds into the currently-inactive buffer and only
-	 * publishes it (via dvfs_headroom_lut_cur) once it is fully
-	 * populated, so readers on other CPUs never observe a table that
-	 * is torn between old- and new-capacity values.
+	 * Build into the inactive buffer before publishing it to running
+	 * CPUs. Keep the current table for CPUs joining the policy later.
 	 */
 	u16			dvfs_headroom_lut[2][SCHED_CAPACITY_SCALE + 1];
 	u16			*dvfs_headroom_lut_cur;
@@ -68,6 +69,7 @@ struct sugov_cpu {
 	unsigned long capacity;
 	unsigned long headroom_max;
 	int *sysctl_scale;
+	const u16 *dvfs_headroom_lut;
 
 	unsigned long		bw_min;
 };
@@ -236,24 +238,26 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 	return l_freq;
 }
 
-static inline unsigned long calc_dvfs_headroom(unsigned long util,
-					unsigned long capacity)
+static unsigned int sugov_dvfs_headroom_factor(unsigned int cpu)
 {
-	unsigned long delta;
-	unsigned long threshold = (capacity * 15) / 100;
-	unsigned long delta_t = capacity - threshold;
-	unsigned long capped_util = min(util, capacity);
-	unsigned long headroom;
+	if (cpumask_test_cpu(cpu, cpu_lp_mask))
+		return SUGOV_DVFS_HEADROOM_FACTOR_LITTLE;
+	if (cpumask_test_cpu(cpu, cpu_prime_mask))
+		return SUGOV_DVFS_HEADROOM_FACTOR_PRIME;
 
-	delta = capacity - capped_util;
+	return SUGOV_DVFS_HEADROOM_FACTOR_MID;
+}
 
-	headroom = (delta * delta * 14) / (delta_t * 64);
+static inline unsigned long calc_dvfs_headroom(unsigned long util,
+					     unsigned long capacity,
+					     unsigned int factor)
+{
+	if (util >= capacity)
+		return 0;
 
-	if (capped_util < threshold)
-		headroom = (headroom * capped_util * capped_util) /
-			   (threshold * threshold);
-
-	return headroom;
+	/* Cache only the boost so runtime scaling never changes base util. */
+	return ((capacity - util) * (factor - SCHED_CAPACITY_SCALE)) >>
+		SCHED_CAPACITY_SHIFT;
 }
 
 static inline unsigned long apply_dvfs_headroom_cpu(struct sugov_cpu *sg_cpu,
@@ -267,20 +271,15 @@ static inline unsigned long apply_dvfs_headroom_cpu(struct sugov_cpu *sg_cpu,
 	if (skip_headroom)
 		return util;
 
-	if (!util)
-		return 0;
+	/* Energy estimation can run while schedutil is stopped. */
+	lut = smp_load_acquire(&sg_cpu->dvfs_headroom_lut);
+	if (unlikely(!lut))
+		return map_util_perf(util);
+	if (util >= sg_cpu->capacity)
+		return util;
 
 	level_limit = READ_ONCE(sysctl_hr_limit_level);
-
-	util = min(util, sg_cpu->capacity);
-
-	/*
-	 * Pairs with the WRITE_ONCE()/smp_wmb() in
-	 * sugov_build_dvfs_headroom_lut(): guarantees we see either the
-	 * previous, fully-built table or the new, fully-built one.
-	 */
-	lut = READ_ONCE(sg_cpu->sg_policy->dvfs_headroom_lut_cur);
-	headroom = lut[util];
+	headroom = lut[min_t(unsigned long, util, SCHED_CAPACITY_SCALE)];
 
 	/* User-configurable scaling */
 	if (READ_ONCE(sysctl_hr_scaling)) {
@@ -687,12 +686,14 @@ static void sugov_build_dvfs_headroom_lut(struct sugov_policy *sg_policy)
 {
 	struct cpufreq_policy *policy = sg_policy->policy;
 	unsigned long capacity = arch_scale_cpu_capacity(policy->cpu);
+	unsigned int factor = sugov_dvfs_headroom_factor(policy->cpu);
 	unsigned long util;
 	unsigned int cpu;
 	int next_idx;
 	u16 *new_lut;
 
-	if (sg_policy->dvfs_capacity == capacity)
+	if (sg_policy->dvfs_capacity == capacity &&
+	    sg_policy->dvfs_headroom_factor == factor)
 		return;
 
 	/*
@@ -703,14 +704,13 @@ static void sugov_build_dvfs_headroom_lut(struct sugov_policy *sg_policy)
 	new_lut = sg_policy->dvfs_headroom_lut[next_idx];
 
 	for (util = 0; util <= SCHED_CAPACITY_SCALE; util++)
-		new_lut[util] = calc_dvfs_headroom(util, capacity);
+		new_lut[util] = calc_dvfs_headroom(util, capacity, factor);
 
-	/* Publish the fully-populated table before anyone can see it. */
-	smp_wmb();
-	WRITE_ONCE(sg_policy->dvfs_headroom_lut_cur, new_lut);
+	sg_policy->dvfs_headroom_lut_cur = new_lut;
 
 	sg_policy->dvfs_headroom_lut_next = !next_idx;
 	sg_policy->dvfs_capacity = capacity;
+	sg_policy->dvfs_headroom_factor = factor;
 
 	/*
 	 * Keep each CPU's clamp/limit bookkeeping in sync with the table we
@@ -722,6 +722,8 @@ static void sugov_build_dvfs_headroom_lut(struct sugov_policy *sg_policy)
 
 		sg_cpu->capacity = arch_scale_cpu_capacity(cpu);
 		sg_cpu->headroom_max = (sg_cpu->capacity * 20) / 100;
+		if (READ_ONCE(sg_cpu->dvfs_headroom_lut))
+			smp_store_release(&sg_cpu->dvfs_headroom_lut, new_lut);
 	}
 }
 
@@ -961,6 +963,8 @@ static int sugov_start(struct cpufreq_policy *policy)
 		} else {
 			sg_cpu->sysctl_scale = &sysctl_hr_scale_big;
 		}
+		smp_store_release(&sg_cpu->dvfs_headroom_lut,
+				  sg_policy->dvfs_headroom_lut_cur);
 	}
 
 	/*
@@ -982,8 +986,10 @@ static void sugov_stop(struct cpufreq_policy *policy)
 	struct sugov_policy *sg_policy = policy->governor_data;
 	unsigned int cpu;
 
-	for_each_cpu(cpu, policy->cpus)
+	for_each_cpu(cpu, policy->cpus) {
 		cpufreq_remove_update_util_hook(cpu);
+		WRITE_ONCE(per_cpu(sugov_cpu, cpu).dvfs_headroom_lut, NULL);
+	}
 
 	synchronize_rcu();
 
