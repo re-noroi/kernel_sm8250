@@ -1630,15 +1630,22 @@ fail:
  * @extra_flags: extra WORK_STRUCT_* flags to set
  *
  * Insert @work which belongs to @pwq after @head.  @extra_flags is or'd to
- * work_struct flags.
+ * work_struct flags. If @wakep is not NULL, the worker to wake is picked
+ * under pool->lock and returned via @wakep instead of being woken here, so
+ * the caller can issue the wakeup after dropping the lock; otherwise the
+ * worker is woken as before.
  *
  * CONTEXT:
  * spin_lock_irq(pool->lock).
  */
 static void insert_work(struct pool_workqueue *pwq, struct work_struct *work,
-			struct list_head *head, unsigned int extra_flags)
+			struct list_head *head, unsigned int extra_flags,
+			struct task_struct **wakep)
 {
 	struct worker_pool *pool = pwq->pool;
+
+	if (wakep)
+		*wakep = NULL;
 
 	/* we own @work, set data and link */
 	set_work_pwq(work, pwq, extra_flags);
@@ -1652,8 +1659,12 @@ static void insert_work(struct pool_workqueue *pwq, struct work_struct *work,
 	 */
 	smp_mb();
 
-	if (__need_more_worker(pool))
-		wake_up_worker(pool);
+	if (__need_more_worker(pool)) {
+		if (wakep)
+			kick_pool_pick(pool, wakep);
+		else
+			wake_up_worker(pool);
+	}
 }
 
 /*
@@ -1708,6 +1719,7 @@ static void __queue_work(int cpu, struct workqueue_struct *wq,
 	struct pool_workqueue *pwq;
 	struct worker_pool *last_pool;
 	struct list_head *worklist;
+	struct task_struct *wake_task = NULL;
 	unsigned int work_flags;
 	unsigned int req_cpu = cpu;
 
@@ -1817,9 +1829,11 @@ retry:
 	}
 
 	debug_work_activate(work);
-	insert_work(pwq, work, worklist, work_flags);
+	insert_work(pwq, work, worklist, work_flags, &wake_task);
 
 	spin_unlock(&pwq->pool->lock);
+	if (wake_task)
+		wake_up_process(wake_task);
 }
 
 /**
@@ -3040,7 +3054,7 @@ static void insert_wq_barrier(struct pool_workqueue *pwq,
 
 	debug_work_activate(&barr->work);
 	insert_work(pwq, &barr->work, head,
-		    work_color_to_flags(WORK_NO_COLOR) | linked);
+		    work_color_to_flags(WORK_NO_COLOR) | linked, NULL);
 }
 
 /**
