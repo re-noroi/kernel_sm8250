@@ -927,6 +927,36 @@ static struct worker *first_idle_worker(struct worker_pool *pool)
 }
 
 /**
+ * kick_pool_pick - select an idle worker to kick, deferring the wakeup
+ * @pool: pool to kick
+ * @wakep: out-param, set to the task to wake after pool->lock is dropped
+ *
+ * For a regular pool, returns the picked worker's task via @wakep instead
+ * of waking it, so the caller can issue the wakeup after dropping
+ * pool->lock (the wakeup takes rq->lock). Worker selection still happens
+ * under the lock. Returns whether a worker was selected.
+ *
+ * This tree has no kick_pool() with BH pools or wake_cpu migration; this
+ * is the 4.19 wake_up_worker() selection factored out unchanged.
+ *
+ * Must be called with @pool->lock held.
+ */
+static bool kick_pool_pick(struct worker_pool *pool, struct task_struct **wakep)
+{
+	struct worker *worker = first_idle_worker(pool);
+
+	lockdep_assert_held(&pool->lock);
+
+	*wakep = NULL;
+
+	if (!worker)
+		return false;
+
+	*wakep = worker->task;
+	return true;
+}
+
+/**
  * wake_up_worker - wake up an idle worker
  * @pool: worker pool to wake worker from
  *
@@ -937,10 +967,10 @@ static struct worker *first_idle_worker(struct worker_pool *pool)
  */
 static void wake_up_worker(struct worker_pool *pool)
 {
-	struct worker *worker = first_idle_worker(pool);
+	struct task_struct *p;
 
-	if (likely(worker))
-		wake_up_process(worker->task);
+	if (kick_pool_pick(pool, &p))
+		wake_up_process(p);
 }
 
 /**
