@@ -962,6 +962,19 @@ int f2fs_setattr(struct dentry *dentry, struct iattr *attr)
 		!f2fs_is_compress_backend_ready(inode))
 		return -EOPNOTSUPP;
 
+	if ((attr->ia_valid & ATTR_SIZE) && f2fs_is_pinned_file(inode)) {
+		u32 rem;
+
+		/* Recovery can only discard whole preallocated sections. */
+		if (attr->ia_size > i_size_read(inode) ||
+		    !IS_ALIGNED(attr->ia_size, PAGE_SIZE))
+			return -EINVAL;
+		div_u64_rem(attr->ia_size >> PAGE_SHIFT,
+			    CAP_BLKS_PER_SEC(F2FS_I_SB(inode)), &rem);
+		if (rem)
+			return -EINVAL;
+	}
+
 	err = setattr_prepare(dentry, attr);
 	if (err)
 		return err;
