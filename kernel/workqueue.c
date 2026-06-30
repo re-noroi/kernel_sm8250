@@ -6300,9 +6300,20 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 		 */
 		if (time_after(now, ts + thresh)) {
 			unsigned long flags;
+			struct worker *worker;
+			int cpu, bkt;
+			bool found_running = false;
 
 			spin_lock_irqsave(&pool->lock, flags);
 			pool_ts = pool->last_progress_ts;
+			/* Snapshot cpu inside the lock to safely use it after unlock. */
+			cpu = pool->cpu;
+			hash_for_each(pool->busy_hash, bkt, worker, hentry) {
+				if (READ_ONCE(worker->task->state) == TASK_RUNNING) {
+					found_running = true;
+					break;
+				}
+			}
 			if (time_after(pool_ts, touched))
 				ts = pool_ts;
 			else
@@ -6323,6 +6334,21 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 			pr_cont_pool_info(pool);
 			pr_cont(" stuck for %us!\n",
 				jiffies_to_msecs(now - pool_ts) / 1000);
+
+			/*
+			 * When a CPU pool is stalled with no running worker,
+			 * the task occupying the CPU may not be a workqueue
+			 * worker at all. Trigger a single-CPU backtrace for
+			 * the stalled CPU to capture what it is currently
+			 * executing. Skip an offline CPU, whose NMI is never
+			 * acked and would busy-wait until it times out. Done
+			 * after releasing the lock to avoid issues with NMI
+			 * delivery. (This tree has no show_cpu_pool_*()
+			 * hog dump from the excluded range; the watchdog
+			 * itself triggers it here instead.)
+			 */
+			if (!found_running && cpu >= 0 && cpu_online(cpu))
+				trigger_single_cpu_backtrace(cpu);
 		}
 	}
 
