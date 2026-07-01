@@ -18,6 +18,7 @@
  *				and reset the counter to start over.
  * @set_throttle_adj:		Set throttle adjust field to the given value
  * @get_throttle_adj:		Get the value written to throttle adjust field
+ * @intr_status:		IRQ status consumed under the sampling lock
  * @dev:			Pointer to device that this HW monitor can
  *				monitor.
  * @of_node:			OF node of device that this HW monitor can
@@ -53,6 +54,7 @@ struct bw_hwmon {
 	unsigned long undo_over_req_mbps;
 	unsigned long down_wake_mbps;
 	unsigned int down_cnt;
+	u32 intr_status;
 
 	struct devfreq *df;
 };
@@ -60,7 +62,7 @@ struct bw_hwmon {
 #ifdef CONFIG_DEVFREQ_GOV_QCOM_BW_HWMON
 int register_bw_hwmon(struct device *dev, struct bw_hwmon *hwmon);
 int update_bw_hwmon(struct bw_hwmon *hwmon);
-int bw_hwmon_sample_end(struct bw_hwmon *hwmon);
+int bw_hwmon_sample_end(struct bw_hwmon *hwmon, u32 intr_status);
 #else
 static inline int register_bw_hwmon(struct device *dev,
 					struct bw_hwmon *hwmon)
@@ -71,7 +73,8 @@ static inline int update_bw_hwmon(struct bw_hwmon *hwmon)
 {
 	return 0;
 }
-static inline int bw_hwmon_sample_end(struct bw_hwmon *hwmon)
+
+static inline int bw_hwmon_sample_end(struct bw_hwmon *hwmon, u32 intr_status)
 {
 	return 0;
 }
