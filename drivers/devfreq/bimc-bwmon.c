@@ -104,7 +104,6 @@ struct bwmon {
 	u32 hw_timer_hz;
 	u32 throttle_adj;
 	u32 sample_size_ms;
-	u32 intr_status;
 	u8 count_shift;
 	u32 thres_lim;
 	u32 byte_mask;
@@ -549,7 +548,7 @@ unsigned int get_zone(struct bwmon *m, enum mon_reg_type type)
 	u32 zone_counts;
 	u32 zone;
 
-	zone = get_bitmask_order(m->intr_status);
+	zone = get_bitmask_order(m->hw.intr_status);
 	if (zone) {
 		zone--;
 	} else {
@@ -571,7 +570,7 @@ unsigned int get_zone(struct bwmon *m, enum mon_reg_type type)
 		}
 	}
 
-	m->intr_status = 0;
+	m->hw.intr_status = 0;
 	return zone;
 }
 
@@ -728,12 +727,12 @@ static irqreturn_t
 __bwmon_intr_handler(int irq, void *dev, enum mon_reg_type type)
 {
 	struct bwmon *m = dev;
+	u32 intr_status = mon_irq_status(m, type);
 
-	m->intr_status = mon_irq_status(m, type);
-	if (!m->intr_status)
+	if (!intr_status)
 		return IRQ_NONE;
 
-	if (bw_hwmon_sample_end(&m->hw) > 0)
+	if (bw_hwmon_sample_end(&m->hw, intr_status) > 0)
 		return IRQ_WAKE_THREAD;
 
 	return IRQ_HANDLED;

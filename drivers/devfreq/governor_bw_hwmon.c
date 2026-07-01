@@ -279,12 +279,13 @@ static int __bw_hwmon_sample_end(struct bw_hwmon *hwmon)
 		return __bw_hwmon_sw_sample_end(hwmon);
 }
 
-int bw_hwmon_sample_end(struct bw_hwmon *hwmon)
+int bw_hwmon_sample_end(struct bw_hwmon *hwmon, u32 intr_status)
 {
 	unsigned long flags;
 	int wake;
 
 	spin_lock_irqsave(&irq_lock, flags);
+	hwmon->intr_status = intr_status;
 	wake = __bw_hwmon_sample_end(hwmon);
 	spin_unlock_irqrestore(&irq_lock, flags);
 
