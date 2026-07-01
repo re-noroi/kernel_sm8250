@@ -180,6 +180,8 @@ struct worker_pool {
 						/* L: hash of busy workers */
 
 	struct worker		*manager;	/* L: purely informational */
+	/* L: last worker woken by kick_pool_pick() */
+	struct worker		*last_woken_worker;
 	struct list_head	workers;	/* A: attached workers */
 	struct list_head        dying_workers;  /* A: workers about to die */
 	struct completion	*detach_completion; /* all workers detached */
@@ -951,6 +953,9 @@ static bool kick_pool_pick(struct worker_pool *pool, struct task_struct **wakep)
 
 	if (!worker)
 		return false;
+
+	/* Track the last idle worker woken, used for stall diagnostics. */
+	pool->last_woken_worker = worker;
 
 	*wakep = worker->task;
 	return true;
@@ -2271,6 +2276,13 @@ static void set_worker_dying(struct worker *worker, struct list_head *list)
 
 	pool->nr_workers--;
 	pool->nr_idle--;
+
+	/*
+	 * Clear last_woken_worker if it points to this worker, so that stall
+	 * diagnostics cannot dereference a freed worker.
+	 */
+	if (pool->last_woken_worker == worker)
+		pool->last_woken_worker = NULL;
 
 	worker->flags |= WORKER_DIE;
 
@@ -6301,6 +6313,7 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 		if (time_after(now, ts + thresh)) {
 			unsigned long flags;
 			struct worker *worker;
+			struct worker *last_woken = NULL;
 			int cpu, bkt;
 			bool found_running = false;
 
@@ -6325,6 +6338,8 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 				if (time_after(cpu_touched, ts))
 					ts = cpu_touched;
 			}
+			if (time_after(now, ts + thresh) && !found_running)
+				last_woken = pool->last_woken_worker;
 			spin_unlock_irqrestore(&pool->lock, flags);
 			if (!time_after(now, ts + thresh))
 				continue;
@@ -6349,6 +6364,22 @@ static void wq_watchdog_timer_fn(struct timer_list *unused)
 			 */
 			if (!found_running && cpu >= 0 && cpu_online(cpu))
 				trigger_single_cpu_backtrace(cpu);
+
+			/*
+			 * Dump the last woken worker, the prime suspect for
+			 * the stall. Re-validate under pool->lock first:
+			 * set_worker_dying() clears last_woken_worker under
+			 * the lock before setting WORKER_DIE, so a match
+			 * means the kthread has not yet exited.
+			 */
+			if (!found_running && last_woken) {
+				spin_lock_irqsave(&pool->lock, flags);
+				if (pool->last_woken_worker == last_woken) {
+					pr_info("Backtrace of last woken worker:\n");
+					sched_show_task(last_woken->task);
+				}
+				spin_unlock_irqrestore(&pool->lock, flags);
+			}
 		}
 	}
 
