@@ -2381,7 +2381,7 @@ static void configure_usb_wakeup_interrupt(struct dwc3_msm *mdwc,
 {
 	struct dwc3 *dwc = platform_get_drvdata(mdwc->dwc3);
 
-	if (uirq && enable && !uirq->enable) {
+	if (uirq && uirq->irq && enable && !uirq->enable) {
 		dbg_event(0xFF, "PDC_IRQ_EN", uirq->irq);
 		dbg_event(0xFF, "PDC_IRQ_POL", polarity);
 		/* clear any pending interrupt */
@@ -2392,7 +2392,7 @@ static void configure_usb_wakeup_interrupt(struct dwc3_msm *mdwc,
 		uirq->enable = true;
 	}
 
-	if (uirq && !enable && uirq->enable) {
+	if (uirq && uirq->irq && !enable && uirq->enable) {
 		dbg_event(0xFF, "PDC_IRQ_DIS", uirq->irq);
 		disable_irq_wake(uirq->irq);
 		disable_irq_nosync(uirq->irq);
@@ -2441,14 +2441,14 @@ static void configure_nonpdc_usb_interrupt(struct dwc3_msm *mdwc,
 {
 	struct dwc3 *dwc = platform_get_drvdata(mdwc->dwc3);
 
-	if (uirq && enable && !uirq->enable) {
+	if (uirq && uirq->irq && enable && !uirq->enable) {
 		dbg_event(0xFF, "IRQ_EN", uirq->irq);
 		enable_irq_wake(uirq->irq);
 		enable_irq(uirq->irq);
 		uirq->enable = true;
 	}
 
-	if (uirq && !enable && uirq->enable) {
+	if (uirq && uirq->irq && !enable && uirq->enable) {
 		dbg_event(0xFF, "IRQ_DIS", uirq->irq);
 		disable_irq_wake(uirq->irq);
 		disable_irq_nosync(uirq->irq);
