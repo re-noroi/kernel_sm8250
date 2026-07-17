@@ -4851,34 +4851,34 @@ int ufshcd_read_string_desc(struct ufs_hba *hba, int desc_index,
 	}
 
 	if (ascii) {
-		int desc_len;
-		int ascii_len;
-		int i;
+		int desc_len = buf[QUERY_DESC_LENGTH_OFFSET];
+		int units, ascii_len, i;
 		char *buff_ascii;
 
-		desc_len = buf[0];
-		/* remove header and divide by 2 to move from UTF16 to UTF8 */
-		ascii_len = (desc_len - QUERY_DESC_HDR_SIZE) / 2 + 1;
-		if (size < ascii_len + QUERY_DESC_HDR_SIZE) {
-			dev_err(hba->dev, "%s: buffer allocated size is too small\n",
-					__func__);
+		if (desc_len < QUERY_DESC_HDR_SIZE || desc_len > size ||
+		    (desc_len - QUERY_DESC_HDR_SIZE) % sizeof(wchar_t)) {
+			err = -EINVAL;
+			goto out;
+		}
+
+		units = (desc_len - QUERY_DESC_HDR_SIZE) / sizeof(wchar_t);
+		/* Keep room for the header and NUL in the caller's buffer. */
+		ascii_len = min_t(u32, size, QUERY_DESC_MAX_SIZE);
+		if (ascii_len <= QUERY_DESC_HDR_SIZE) {
 			err = -ENOMEM;
 			goto out;
 		}
 
-		buff_ascii = kzalloc(ascii_len, GFP_KERNEL);
+		ascii_len = min(3 * units, ascii_len - QUERY_DESC_HDR_SIZE - 1);
+		buff_ascii = kzalloc(ascii_len + 1, GFP_KERNEL);
 		if (!buff_ascii) {
 			err = -ENOMEM;
 			goto out;
 		}
 
-		/*
-		 * the descriptor contains string in UTF16 format
-		 * we need to convert to utf-8 so it can be displayed
-		 */
-		utf16s_to_utf8s((wchar_t *)&buf[QUERY_DESC_HDR_SIZE],
-				desc_len - QUERY_DESC_HDR_SIZE,
-				UTF16_BIG_ENDIAN, buff_ascii, ascii_len);
+		ascii_len = utf16s_to_utf8s((wchar_t *)&buf[QUERY_DESC_HDR_SIZE],
+					    units, UTF16_BIG_ENDIAN, buff_ascii,
+					    ascii_len);
 
 		/* replace non-printable or non-ASCII characters with spaces */
 		for (i = 0; i < ascii_len; i++)
@@ -4887,7 +4887,7 @@ int ufshcd_read_string_desc(struct ufs_hba *hba, int desc_index,
 		memset(buf + QUERY_DESC_HDR_SIZE, 0,
 				size - QUERY_DESC_HDR_SIZE);
 		memcpy(buf + QUERY_DESC_HDR_SIZE, buff_ascii, ascii_len);
-		buf[QUERY_DESC_LENGTH_OFFSET] = ascii_len + QUERY_DESC_HDR_SIZE;
+		buf[QUERY_DESC_LENGTH_OFFSET] = QUERY_DESC_HDR_SIZE + ascii_len + 1;
 		kfree(buff_ascii);
 	}
 out:
