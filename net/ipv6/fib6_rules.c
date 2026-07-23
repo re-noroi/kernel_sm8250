@@ -78,6 +78,8 @@ int fib6_lookup(struct net *net, int oif, struct flowi6 *fl6,
 
 		err = fib_rules_lookup(net->ipv6.fib6_rules_ops,
 				       flowi6_to_flowi(fl6), flags, &arg);
+		if (err)
+			memset(res, 0, sizeof(*res));
 	} else {
 		err = fib6_table_lookup(net, net->ipv6.fib6_local_tbl, oif,
 					fl6, res, flags);
@@ -153,6 +155,14 @@ static int fib6_rule_saddr(struct net *net, struct fib_rule *rule, int flags,
 	return 0;
 }
 
+static bool fib6_rule_suppress(const struct fib_rule *rule, int plen,
+			       const struct net_device *dev)
+{
+	return plen <= rule->suppress_prefixlen ||
+	       (rule->suppress_ifgroup != -1 && dev &&
+		dev->group == rule->suppress_ifgroup);
+}
+
 static int fib6_rule_action_alt(struct fib_rule *rule, struct flowi *flp,
 				int flags, struct fib_lookup_arg *arg)
 {
@@ -182,9 +192,15 @@ static int fib6_rule_action_alt(struct fib_rule *rule, struct flowi *flp,
 
 	oif = (int *)arg->lookup_data;
 	err = fib6_table_lookup(net, table, *oif, flp6, res, flags);
-	if (!err && res->f6i != net->ipv6.fib6_null_entry)
-		err = fib6_rule_saddr(net, rule, flags, flp6,
-				      res->nh->fib_nh_dev);
+	if (err)
+		return err;
+	if (res->f6i == net->ipv6.fib6_null_entry)
+		return -EAGAIN;
+
+	err = fib6_rule_saddr(net, rule, flags, flp6, res->nh->fib_nh_dev);
+	if (!err && fib6_rule_suppress(rule, res->f6i->fib6_dst.plen,
+				       res->nh->fib_nh_dev))
+		return -EAGAIN;
 
 	return err;
 }
@@ -239,6 +255,9 @@ static int __fib6_rule_action(struct fib_rule *rule, struct flowi *flp,
 			goto again;
 
 		err = rt->dst.error;
+		if (!err && fib6_rule_suppress(rule, rt->rt6i_dst.plen,
+					       idev->dev))
+			goto again;
 		if (err != -EAGAIN)
 			goto out;
 	}
@@ -263,33 +282,6 @@ static int fib6_rule_action(struct fib_rule *rule, struct flowi *flp,
 		return fib6_rule_action_alt(rule, flp, flags, arg);
 
 	return __fib6_rule_action(rule, flp, flags, arg);
-}
-
-static bool fib6_rule_suppress(struct fib_rule *rule, struct fib_lookup_arg *arg)
-{
-	struct rt6_info *rt = (struct rt6_info *) arg->result;
-	struct net_device *dev = NULL;
-
-	if (rt->rt6i_idev)
-		dev = rt->rt6i_idev->dev;
-
-	/* do not accept result if the route does
-	 * not meet the required prefix length
-	 */
-	if (rt->rt6i_dst.plen <= rule->suppress_prefixlen)
-		goto suppress_route;
-
-	/* do not accept result if the route uses a device
-	 * belonging to a forbidden interface group
-	 */
-	if (rule->suppress_ifgroup != -1 && dev && dev->group == rule->suppress_ifgroup)
-		goto suppress_route;
-
-	return false;
-
-suppress_route:
-	ip6_rt_put(rt);
-	return true;
 }
 
 static int fib6_rule_match(struct fib_rule *rule, struct flowi *fl, int flags)
@@ -449,7 +441,6 @@ static const struct fib_rules_ops __net_initconst fib6_rules_ops_template = {
 	.addr_size		= sizeof(struct in6_addr),
 	.action			= fib6_rule_action,
 	.match			= fib6_rule_match,
-	.suppress		= fib6_rule_suppress,
 	.configure		= fib6_rule_configure,
 	.delete			= fib6_rule_delete,
 	.compare		= fib6_rule_compare,
