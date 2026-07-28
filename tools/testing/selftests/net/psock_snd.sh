@@ -95,4 +95,7 @@ echo "raw gso max size"
 echo "raw gso max size + 1 (fails)"
 (! ./in_netns.sh ./psock_snd -v -c -g -l "${max_mss_exceeds}")
 
+echo "test ignore outgoing"
+./in_netns.sh ./psock_snd -i
+
 echo "OK. All tests passed"

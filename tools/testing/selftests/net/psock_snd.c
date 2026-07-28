@@ -39,6 +39,7 @@ static bool	cfg_use_gso;
 static bool	cfg_use_qdisc_bypass;
 static bool	cfg_use_vlan;
 static bool	cfg_use_vnet;
+static bool	cfg_ignore_outgoing;
 
 static char	*cfg_ifname = "lo";
 static int	cfg_mtu	= 1500;
@@ -167,12 +168,12 @@ static int build_packet(int payload_len)
 	return off + payload_len;
 }
 
-static void do_bind(int fd)
+static void do_bind(int fd, uint16_t protocol)
 {
 	struct sockaddr_ll laddr = {0};
 
 	laddr.sll_family = AF_PACKET;
-	laddr.sll_protocol = htons(ETH_P_IP);
+	laddr.sll_protocol = htons(protocol);
 	laddr.sll_ifindex = if_nametoindex(cfg_ifname);
 	if (!laddr.sll_ifindex)
 		error(1, errno, "if_nametoindex");
@@ -225,7 +226,7 @@ static int do_tx(void)
 		error(1, errno, "socket t");
 
 	if (cfg_use_bind)
-		do_bind(fd);
+		do_bind(fd, ETH_P_IP);
 
 	if (cfg_use_qdisc_bypass &&
 	    setsockopt(fd, SOL_PACKET, PACKET_QDISC_BYPASS, &one, sizeof(one)))
@@ -271,16 +272,23 @@ static int setup_rx(void)
 	return fd;
 }
 
-static void do_rx(int fd, int expected_len, char *expected)
+static void do_rx(int fd, int expected_len, char *expected, int pkttype)
 {
+	struct sockaddr_ll addr = {};
+	socklen_t len = sizeof(addr);
 	int ret;
 
-	ret = recv(fd, rbuf, sizeof(rbuf), 0);
+	if (pkttype >= 0)
+		ret = recvfrom(fd, rbuf, sizeof(rbuf), 0, (void *)&addr, &len);
+	else
+		ret = recv(fd, rbuf, sizeof(rbuf), 0);
 	if (ret == -1)
 		error(1, errno, "recv");
 	if (ret != expected_len)
 		error(1, 0, "recv: %u != %u", ret, expected_len);
 
+	if (pkttype >= 0 && addr.sll_pkttype != pkttype)
+		error(1, 0, "packet type: %u != %d", addr.sll_pkttype, pkttype);
 	if (memcmp(rbuf, expected, ret))
 		error(1, 0, "recv: data mismatch");
 
@@ -300,7 +308,8 @@ static int setup_sniffer(void)
 		error(1, errno, "setsockopt rcv timeout");
 
 	pair_udp_setfilter(fd);
-	do_bind(fd);
+	/* Only ETH_P_ALL taps receive the outgoing copy on loopback. */
+	do_bind(fd, cfg_ignore_outgoing ? ETH_P_ALL : ETH_P_IP);
 
 	return fd;
 }
@@ -309,7 +318,7 @@ static void parse_opts(int argc, char **argv)
 {
 	int c;
 
-	while ((c = getopt(argc, argv, "bcCdgl:qt:vV")) != -1) {
+	while ((c = getopt(argc, argv, "bcCdgil:qt:vV")) != -1) {
 		switch (c) {
 		case 'b':
 			cfg_use_bind = true;
@@ -325,6 +334,9 @@ static void parse_opts(int argc, char **argv)
 			break;
 		case 'g':
 			cfg_use_gso = true;
+			break;
+		case 'i':
+			cfg_ignore_outgoing = true;
 			break;
 		case 'l':
 			cfg_payload_len = strtoul(optarg, NULL, 0);
@@ -359,6 +371,73 @@ static void parse_opts(int argc, char **argv)
 		error(1, 0, "option gso (-g) requires csum offload (-c)");
 }
 
+static void set_ignore_outgoing(int fd, int val)
+{
+	socklen_t len = sizeof(int);
+	int got = -1;
+
+	if (setsockopt(fd, SOL_PACKET, PACKET_IGNORE_OUTGOING,
+		       &val, sizeof(val)))
+		error(1, errno, "setsockopt PACKET_IGNORE_OUTGOING %d", val);
+
+	if (getsockopt(fd, SOL_PACKET, PACKET_IGNORE_OUTGOING, &got, &len))
+		error(1, errno, "getsockopt PACKET_IGNORE_OUTGOING");
+	if (len != sizeof(got) || got != val)
+		error(1, 0, "getsockopt: expected %d got %d (len %u)", val, got, len);
+}
+
+static void check_ignore_outgoing_range(int fd)
+{
+	int val;
+
+	/* Values outside [0, 1] must be rejected with -EINVAL. */
+	val = 2;
+	if (setsockopt(fd, SOL_PACKET, PACKET_IGNORE_OUTGOING,
+		       &val, sizeof(val)) != -1 || errno != EINVAL)
+		error(1, errno,
+		      "setsockopt PACKET_IGNORE_OUTGOING val=2: expected EINVAL");
+
+	val = -1;
+	if (setsockopt(fd, SOL_PACKET, PACKET_IGNORE_OUTGOING,
+		       &val, sizeof(val)) != -1 || errno != EINVAL)
+		error(1, errno,
+		      "setsockopt PACKET_IGNORE_OUTGOING val=-1: expected EINVAL");
+}
+
+static void check_packet_stats(int fd, unsigned int expected_packets)
+{
+	struct tpacket_stats st;
+	socklen_t len = sizeof(st);
+
+	if (getsockopt(fd, SOL_PACKET, PACKET_STATISTICS, &st, &len))
+		error(1, errno, "getsockopt PACKET_STATISTICS");
+	if (st.tp_packets != expected_packets || st.tp_drops)
+		error(1, 0, "packets: %u != %u, drops: %u", st.tp_packets,
+		      expected_packets, st.tp_drops);
+}
+
+static void test_ignore_outgoing(int fds)
+{
+	char *expected = tbuf + sizeof(struct virtio_net_hdr);
+	int expected_len;
+
+	expected_len = do_tx() - sizeof(struct virtio_net_hdr);
+	do_rx(fds, expected_len, expected, PACKET_OUTGOING);
+	do_rx(fds, expected_len, expected, PACKET_HOST);
+	check_packet_stats(fds, 2);
+
+	set_ignore_outgoing(fds, 0);
+	set_ignore_outgoing(fds, 1);
+	check_ignore_outgoing_range(fds);
+
+	/* With PACKET_IGNORE_OUTGOING set, only the rx copy survives. */
+	do_tx();
+	do_rx(fds, expected_len, expected, PACKET_HOST);
+	if (recv(fds, rbuf, sizeof(rbuf), 0) != -1 || errno != EAGAIN)
+		error(1, errno, "expected EAGAIN, got extra packet");
+	check_packet_stats(fds, 1);
+}
+
 static void run_test(void)
 {
 	int fdr, fds, total_len;
@@ -366,15 +445,21 @@ static void run_test(void)
 	fdr = setup_rx();
 	fds = setup_sniffer();
 
+	if (cfg_ignore_outgoing) {
+		test_ignore_outgoing(fds);
+		goto out;
+	}
+
 	total_len = do_tx();
 
 	/* BPF filter accepts only this length, vlan changes MAC */
 	if (cfg_payload_len == DATA_LEN && !cfg_use_vlan)
 		do_rx(fds, total_len - sizeof(struct virtio_net_hdr),
-		      tbuf + sizeof(struct virtio_net_hdr));
+		      tbuf + sizeof(struct virtio_net_hdr), -1);
 
-	do_rx(fdr, cfg_payload_len, tbuf + total_len - cfg_payload_len);
+	do_rx(fdr, cfg_payload_len, tbuf + total_len - cfg_payload_len, -1);
 
+out:
 	if (close(fds))
 		error(1, errno, "close s");
 	if (close(fdr))
