@@ -651,9 +651,6 @@ struct Scsi_Host {
 	/* Asynchronous scan in progress */
 	unsigned async_scan:1;
 
-	/* Don't resume host in EH */
-	unsigned eh_noresume:1;
-
 	/* The controller does not support WRITE SAME */
 	unsigned no_write_same:1;
 
@@ -668,6 +665,9 @@ struct Scsi_Host {
 	 * mandatory by LLD standard.
 	 */
 	unsigned set_dbd_for_caching:1;
+
+	/* Don't resume host in EH */
+	bool eh_noresume;
 
 	/*
 	 * Optional work queue to be utilized by the transport
