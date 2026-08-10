@@ -767,7 +767,7 @@ static void rcu_read_unlock_special(struct task_struct *t)
 		needs_exp = rcu_unlock_needs_exp_handling(t, rdp, rnp, irqs_were_disabled);
 
 		// Need to defer quiescent state until everything is enabled.
-		if (use_softirq && (in_hardirq() || (needs_exp && !irqs_were_disabled))) {
+		if (use_softirq && (in_irq() || (needs_exp && !irqs_were_disabled))) {
 			// Using softirq, safe to awaken, and either the
 			// wakeup is free or there is either an expedited
 			// GP in flight or a potential need to deboost.
