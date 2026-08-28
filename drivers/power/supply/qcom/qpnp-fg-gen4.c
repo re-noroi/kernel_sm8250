@@ -18,6 +18,7 @@
 #include <linux/qpnp/qpnp-pbs.h>
 #include <linux/qpnp/qpnp-revid.h>
 #include <linux/thermal.h>
+#include "../xiaomi_soc.h"
 #include "fg-core.h"
 #include "fg-reg.h"
 #include "fg-alg.h"
@@ -7073,6 +7074,14 @@ static void fg_battery_soc_smooth_tracking(struct fg_gen4_chip *chip)
 			delta_time = time_since_last_change_sec / 10;
 		else
 			delta_time = time_since_last_change_sec / 20;
+	}
+
+	if (!fg->param.batt_raw_soc && last_batt_soc > 1) {
+		int uv;
+
+		if (!fg_get_battery_voltage(fg, &uv) && uv > 0)
+			delta_time = time_since_last_change_sec /
+				xiaomi_low_soc_interval_s(uv / 1000, 1);
 	}
 
 	if (delta_time < 0)

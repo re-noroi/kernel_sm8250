@@ -518,7 +518,11 @@ static const struct apsd_result smblib_apsd_results[] = {
 	[CDP] = {
 		.name	= "CDP",
 		.bit	= CDP_CHARGER_BIT,
+#ifdef CONFIG_FACTORY_BUILD
+		.pst	= POWER_SUPPLY_TYPE_USB
+#else
 		.pst	= POWER_SUPPLY_TYPE_USB_CDP
+#endif
 	},
 	[DCP] = {
 		.name	= "DCP",
@@ -4977,7 +4981,7 @@ static void smblib_report_soc_decimal_work(struct work_struct *work)
 
 	quick_charge_type = smblib_get_quick_charge_type(chg);
 
-	if (QUICK_CHARGE_TURBE == quick_charge_type)
+	if (chg->bms_psy && quick_charge_type >= QUICK_CHARGE_TURBE)
 		power_supply_changed(chg->bms_psy);
 }
 
@@ -8909,7 +8913,6 @@ int smblib_get_quick_charge_type(struct smb_charger *chg)
 	int tx_adapter = 0, wls_online = 0;
 	int power_max = 0;
 	int quick_charge_type = 0;
-	static bool update = false;
 	union power_supply_propval pval = {0, };
 
 	if (!chg) {
@@ -8933,15 +8936,16 @@ int smblib_get_quick_charge_type(struct smb_charger *chg)
 		else
 			quick_charge_type = QUICK_CHARGE_TURBE;
 
-		if (chg->usb_psy && !update) {
-			power_supply_changed(chg->usb_psy);
-			update = true;
+		if (READ_ONCE(chg->quick_charge_type_info) != quick_charge_type) {
+			WRITE_ONCE(chg->quick_charge_type_info, quick_charge_type);
+			if (chg->usb_psy)
+				power_supply_changed(chg->usb_psy);
 		}
 
 		return quick_charge_type;
 	}
 
-	update = false;
+	WRITE_ONCE(chg->quick_charge_type_info, QUICK_CHARGE_NORMAL);
 
 	if (chg->is_qc_class_b || chg->real_charger_type == POWER_SUPPLY_TYPE_USB_HVDCP_3P5)
 		return QUICK_CHARGE_FLASH;

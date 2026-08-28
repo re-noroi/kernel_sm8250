@@ -30,6 +30,7 @@
 #include <linux/random.h>
 #include <linux/ktime.h>
 #include <linux/pmic-voter.h>
+#include "../xiaomi_soc.h"
 #include "step-chg-jeita.h"
 
 enum print_reason {
@@ -956,6 +957,8 @@ static int fg_read_rsoc(struct bq_fg_chip *bq, int *soc)
 	return ret;
 }
 
+static int fg_read_volt(struct bq_fg_chip *bq);
+
 static int fg_read_system_soc(struct bq_fg_chip *bq)
 {
 	int batt_soc = 0, curr = 0, temp = 0, raw_soc = 0, soc = 0;
@@ -1002,8 +1005,12 @@ static int fg_read_system_soc(struct bq_fg_chip *bq)
 			soc = 100;
 	} else {
 		if (raw_soc == 0 && bq->last_soc > 1) {
+			int mv = fg_read_volt(bq);
+
 			bq->ffc_smooth = false;
-			unit_time = 10000;
+			if (mv == BQ_I2C_FAILED_VOL + bq->cell_delta)
+				mv = 0;
+			unit_time = xiaomi_low_soc_interval_s(mv, 2) * 1000;
 			calc_delta_time(last_change_time, &change_delta);
 			delta_time = change_delta / unit_time;
 			if (delta_time < 0) {

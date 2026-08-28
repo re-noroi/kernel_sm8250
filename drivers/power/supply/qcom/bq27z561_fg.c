@@ -30,6 +30,7 @@
 #include <linux/random.h>
 #include <linux/ktime.h>
 #include <linux/pmic-voter.h>
+#include "../xiaomi_soc.h"
 #include "step-chg-jeita.h"
 
 enum print_reason {
@@ -2576,6 +2577,14 @@ static int bq_battery_soc_smooth_tracking(struct bq_fg_chip *bq,
 		else
 			cold_smooth[bq->fg_index] = false;
 	}
+
+	if (!raw_soc && bq->last_soc > 1) {
+		int mv = fg_read_volt(bq);
+
+		if (mv > 0)
+			unit_time = xiaomi_low_soc_interval_s(mv, 1) * 1000;
+	}
+
 	if (unit_time > 0) {
 		delta_time = change_delta / unit_time;
 		soc_changed = min(1, delta_time);
