@@ -2127,7 +2127,7 @@ static struct task_struct *pick_next_pushable_dl_task(struct rq *rq)
 
 	for (; node; node = rb_next(node)) {
 		p = rb_entry(node, struct task_struct, pushable_dl_tasks);
-		if (!is_migration_disabled(p))
+		if (!task_running(rq, p) && !is_migration_disabled(p))
 			goto found;
 	}
 	return NULL;

@@ -1921,7 +1921,7 @@ static struct rq *find_lock_lowest_rq(struct task_struct *task, struct rq *rq)
 	return lowest_rq;
 }
 
-static struct task_struct *pick_next_pushable_task(struct rq *rq, bool pull)
+static struct task_struct *pick_next_pushable_task(struct rq *rq)
 {
 	struct task_struct *p;
 
@@ -1929,9 +1929,7 @@ static struct task_struct *pick_next_pushable_task(struct rq *rq, bool pull)
 		return NULL;
 
 	plist_for_each_entry(p, &rq->rt.pushable_tasks, pushable_tasks) {
-		if (!is_migration_disabled(p) ||
-		    (pull && rq->curr->sched_class == &rt_sched_class &&
-		     can_push_current(rq)))
+		if (!task_running(rq, p) && !is_migration_disabled(p))
 			goto found;
 	}
 	return NULL;
@@ -1952,7 +1950,7 @@ found:
  * running task can migrate over to a CPU that is running a task
  * of lesser priority.
  */
-static int push_rt_task(struct rq *rq, bool pull)
+static int push_rt_task(struct rq *rq)
 {
 	struct task_struct *next_task;
 	struct rq *lowest_rq;
@@ -1961,7 +1959,7 @@ static int push_rt_task(struct rq *rq, bool pull)
 	if (!rq->rt.overloaded)
 		return 0;
 
-	next_task = pick_next_pushable_task(rq, pull);
+	next_task = pick_next_pushable_task(rq);
 	if (!next_task)
 		return 0;
 
@@ -1973,33 +1971,6 @@ retry:
 	 */
 	if (unlikely(next_task->prio < rq->curr->prio)) {
 		resched_curr(rq);
-		return 0;
-	}
-
-	if (is_migration_disabled(next_task)) {
-		struct task_struct *push_task;
-		int cpu;
-
-		cpu = find_lowest_rq(rq->curr);
-		if (cpu == -1 || cpu == rq->cpu) {
-			/* No destination for the blocker. Try a movable task. */
-			pull = false;
-			next_task = pick_next_pushable_task(rq, pull);
-			if (!next_task)
-				return 0;
-			goto retry;
-		}
-
-		/* Move the blocker instead of the pinned candidate. */
-		push_task = get_push_task(rq);
-		if (push_task) {
-			preempt_disable();
-			raw_spin_unlock(&rq->lock);
-			queue_push_task(rq, push_task);
-			preempt_enable();
-			raw_spin_lock(&rq->lock);
-		}
-
 		return 0;
 	}
 
@@ -2021,7 +1992,7 @@ retry:
 		 * run-queue and is also still the next task eligible for
 		 * pushing.
 		 */
-		task = pick_next_pushable_task(rq, pull);
+		task = pick_next_pushable_task(rq);
 		if (task == next_task) {
 			/*
 			 * The task hasn't migrated, and is still the next
@@ -2062,7 +2033,7 @@ out:
 static void push_rt_tasks(struct rq *rq)
 {
 	/* push_rt_task will return true if it moved an RT */
-	while (push_rt_task(rq, false))
+	while (push_rt_task(rq))
 		;
 }
 
@@ -2223,7 +2194,7 @@ void rto_push_irq_work_func(struct irq_work *work)
 	 */
 	if (has_pushable_tasks(rq)) {
 		raw_spin_lock(&rq->lock);
-		while (push_rt_task(rq, true))
+		while (push_rt_task(rq))
 			;
 		raw_spin_unlock(&rq->lock);
 	}
