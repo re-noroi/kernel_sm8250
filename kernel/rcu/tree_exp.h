@@ -667,7 +667,7 @@ static void synchronize_rcu_expedited_wait(void)
 		rcu_stall_notifier_call_chain(RCU_STALL_NOTIFY_EXP, (void *)(j - jiffies_start));
 		synchronize_rcu_expedited_stall(jiffies_start, j);
 		jiffies_stall = 3 * rcu_exp_jiffies_till_stall_check() + 3;
-		panic_on_rcu_stall();
+		panic_on_rcu_stall(NULL, 0);
 	}
 }
 
