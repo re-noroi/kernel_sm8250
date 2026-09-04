@@ -7907,6 +7907,14 @@ static int is_branch_taken(struct bpf_reg_state *reg, u64 val, u8 opcode,
 		if (!reg_type_not_null(reg->type))
 			return -1;
 
+		/*
+		 * The types above guarantee a non-NULL base, but an unbounded
+		 * offset can still wrap base + offset to zero.
+		 */
+		if (reg->smin_value <= -BPF_MAX_VAR_OFF ||
+		    reg->smax_value >= BPF_MAX_VAR_OFF)
+			return -1;
+
 		/* If pointer is valid tests against zero will fail so we can
 		 * use this to direct branch taken.
 		 */
