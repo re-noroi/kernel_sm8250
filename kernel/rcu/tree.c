@@ -61,7 +61,6 @@
 #include <linux/vmalloc.h>
 #include <linux/mm.h>
 #include <linux/context_tracking.h>
-#include "../time/tick-internal.h"
 
 #include "tree.h"
 #include "rcu.h"
