@@ -4834,7 +4834,7 @@ again:
 		 */
 		t = btf_type_skip_modifiers(btf, array_elem->type,
 					    NULL);
-		if (!btf_type_is_struct(t))
+		if (!btf_type_is_struct(t) || !t->size)
 			goto error;
 
 		off = (off - moff) % t->size;
