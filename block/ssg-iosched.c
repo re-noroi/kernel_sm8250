@@ -29,8 +29,8 @@
 
 #define MAX_ASYNC_WRITE_RQS	8
 
-static const int read_expire = HZ / 2;		/* max time before a read is submitted. */
-static const int write_expire = 5 * HZ;		/* ditto for writes, these limits are SOFT! */
+static const int read_expire = HZ / 20;		/* max time before a read is submitted. */
+static const int write_expire = HZ;		/* ditto for writes, these limits are SOFT! */
 static const int boost_expire = HZ / 2;		/* max time before a boost is submitted. */
 static const int max_write_starvation = 2;	/* max times reads can starve a write */
 static const int max_normal_starvation = 2;	/* max times boosts can starve normal reads or writes */
@@ -491,7 +491,7 @@ static int ssg_init_queue(struct request_queue *q, struct elevator_type *e)
 	ssg->fifo_expire[BOOST] = boost_expire;
 	ssg->max_normal_starvation = max_normal_starvation;
 	ssg->max_write_starvation = max_write_starvation;
-	ssg->front_merges = 1;
+	ssg->front_merges = 0;
 
 	atomic_set(&ssg->allocated_rqs, 0);
 	atomic_set(&ssg->async_write_rqs, 0);
