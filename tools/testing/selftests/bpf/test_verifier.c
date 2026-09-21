@@ -3,6 +3,7 @@
  *
  * Copyright (c) 2014 PLUMgrid, http://plumgrid.com
  * Copyright (c) 2017 Facebook
+ * Copyright (c) 2026 Meta Platforms, Inc. and affiliates.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of version 2 of the GNU General Public
@@ -53,7 +54,7 @@
 #define MAX_UNEXPECTED_INSNS	32
 #define MAX_TEST_INSNS	1000000
 #define MAX_FIXUPS	8
-#define MAX_NR_MAPS	14
+#define MAX_NR_MAPS	16
 #define MAX_TEST_RUNS	8
 #define POINTER_VALUE	0xcafe4all
 #define TEST_DATA_LEN	64
@@ -109,6 +110,9 @@ struct bpf_test {
 	int fixup_map_array_wo[MAX_FIXUPS];
 	int fixup_map_array_small[MAX_FIXUPS];
 	int fixup_map_ringbuf[MAX_FIXUPS];
+	int fixup_helper_buf;
+	__u32 helper_buf_flags;
+	int fixup_format;
 	const char *errstr;
 	const char *errstr_unpriv;
 	uint32_t retval, retval_unpriv, insn_processed;
@@ -17347,6 +17351,83 @@ BPF_SOCK_ADDR_LOAD(msg_src_ip6, 3, REJECT,
 		   "invalid bpf_context access off=56 size=8"),
 
 #undef BPF_SOCK_ADDR_LOAD
+
+#define HELPER_INOUT(type, func, access, expected, msg) {		\
+	#type " " #func " buffer: " #access,				\
+	.insns = {							\
+		BPF_MOV64_IMM(BPF_REG_4, 0),				\
+		BPF_LD_MAP_VALUE(BPF_REG_2, 0, 0),			\
+		BPF_MOV64_IMM(BPF_REG_3, sizeof(struct bpf_fib_lookup)),	\
+		BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_ ## func),	\
+		BPF_MOV64_IMM(BPF_REG_0, 0),				\
+		BPF_EXIT_INSN(),					\
+	},								\
+	.prog_type = BPF_PROG_TYPE_ ## type,				\
+	.fixup_helper_buf = 1,						\
+	.helper_buf_flags = access,					\
+	.result = expected,						\
+	.errstr = msg,							\
+}
+
+HELPER_INOUT(SCHED_CLS, fib_lookup, BPF_F_WRONLY_PROG, REJECT,
+	     "read from map forbidden"),
+HELPER_INOUT(SCHED_CLS, fib_lookup, BPF_F_RDONLY_PROG, REJECT,
+	     "write into map forbidden"),
+HELPER_INOUT(SCHED_CLS, fib_lookup, 0, ACCEPT, NULL),
+HELPER_INOUT(XDP, fib_lookup, BPF_F_WRONLY_PROG, REJECT,
+	     "read from map forbidden"),
+HELPER_INOUT(SOCK_OPS, load_hdr_opt, BPF_F_WRONLY_PROG, REJECT,
+	     "read from map forbidden"),
+HELPER_INOUT(SOCK_OPS, load_hdr_opt, 0, ACCEPT, NULL),
+#undef HELPER_INOUT
+
+#define SNPRINTF_DEST(access, expected, msg) {				\
+	"snprintf destination: " #access,				\
+	.insns = {							\
+		BPF_MOV64_IMM(BPF_REG_2, 16),				\
+		BPF_LD_MAP_VALUE(BPF_REG_1, 0, 0),			\
+		BPF_LD_MAP_VALUE(BPF_REG_3, 0, 0),			\
+		BPF_MOV64_IMM(BPF_REG_4, 0),				\
+		BPF_MOV64_IMM(BPF_REG_5, 0),				\
+		BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_snprintf),	\
+		BPF_EXIT_INSN(),					\
+	},								\
+	.prog_type = BPF_PROG_TYPE_SCHED_CLS,				\
+	.fixup_helper_buf = 1,						\
+	.helper_buf_flags = access,					\
+	.fixup_format = 3,						\
+	.result = expected,						\
+	.errstr = msg,							\
+	.retval = 3,							\
+}
+
+SNPRINTF_DEST(BPF_F_RDONLY_PROG, REJECT, "write into map forbidden"),
+SNPRINTF_DEST(0, ACCEPT, NULL),
+#undef SNPRINTF_DEST
+
+#define VARIABLE_DEST(access, expected, msg) {				\
+	"skb_load_bytes variable length destination: " #access,		\
+	.insns = {							\
+		BPF_MOV64_IMM(BPF_REG_2, 0),				\
+		BPF_LD_MAP_VALUE(BPF_REG_3, 0, 0),			\
+		BPF_LDX_MEM(BPF_W, BPF_REG_4, BPF_REG_1,		\
+			    offsetof(struct __sk_buff, len)),		\
+		BPF_ALU64_IMM(BPF_AND, BPF_REG_4, 15),			\
+		BPF_ALU64_IMM(BPF_ADD, BPF_REG_4, 1),			\
+		BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 0, 0,		\
+			     BPF_FUNC_skb_load_bytes),			\
+		BPF_EXIT_INSN(),					\
+	},								\
+	.prog_type = BPF_PROG_TYPE_SCHED_CLS,				\
+	.fixup_helper_buf = 1,						\
+	.helper_buf_flags = access,					\
+	.result = expected,						\
+	.errstr = msg,							\
+}
+
+VARIABLE_DEST(BPF_F_RDONLY_PROG, REJECT, "write into map forbidden"),
+VARIABLE_DEST(BPF_F_WRONLY_PROG, ACCEPT, NULL),
+#undef VARIABLE_DEST
 	{
 		"valid read map access into a read-only array 1",
 		.insns = {
@@ -18894,6 +18975,28 @@ static void do_test_fixup(struct bpf_test *test, enum bpf_map_type prog_type,
 			fixup_map_ringbuf++;
 		} while (*fixup_map_ringbuf);
 	}
+	if (test->fixup_helper_buf) {
+		map_fds[14] = __create_map(BPF_MAP_TYPE_ARRAY, sizeof(__u32),
+					   sizeof(struct bpf_fib_lookup), 1,
+					   test->helper_buf_flags);
+		prog[test->fixup_helper_buf].imm = map_fds[14];
+	}
+	if (test->fixup_format) {
+		static const char fmt[] = "ok";
+		__u32 key = 0;
+		int fd;
+
+		fd = __create_map(BPF_MAP_TYPE_ARRAY, sizeof(key), sizeof(fmt),
+				  1, BPF_F_RDONLY_PROG);
+		if (fd >= 0 && (bpf_map_update_elem(fd, &key, fmt, BPF_ANY) ||
+				bpf_map_freeze(fd))) {
+			perror("initialize format map");
+			close(fd);
+			fd = -1;
+		}
+		map_fds[15] = fd;
+		prog[test->fixup_format].imm = fd;
+	}
 }
 
 static int set_admin(bool admin)
@@ -19223,6 +19326,13 @@ static void do_test_single(struct bpf_test *test, bool unpriv,
 	if (test->fixup_map_spin_lock[0] &&
 	    ((unpriv && set_admin(false)) || map_fds[8] < 0)) {
 		puts("FAIL spin lock test setup");
+		(*errors)++;
+		fd_prog = -1;
+		goto close_fds;
+	}
+	if ((test->fixup_helper_buf && map_fds[14] < 0) ||
+	    (test->fixup_format && map_fds[15] < 0)) {
+		puts("FAIL helper buffer test setup");
 		(*errors)++;
 		fd_prog = -1;
 		goto close_fds;
