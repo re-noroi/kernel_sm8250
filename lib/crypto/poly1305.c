@@ -70,7 +70,7 @@ void poly1305_final_generic(struct poly1305_desc_ctx *desc, u8 *dst)
 	}
 
 	poly1305_core_emit(&desc->h, desc->s, dst);
-	*desc = (struct poly1305_desc_ctx){};
+	memzero_explicit(desc, sizeof(*desc));
 }
 EXPORT_SYMBOL_GPL(poly1305_final_generic);
 
