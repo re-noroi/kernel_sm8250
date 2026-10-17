@@ -222,6 +222,9 @@ struct bpf_prog *bpf_prog_realloc(struct bpf_prog *fp_old, unsigned int size,
 		memcpy(fp, fp_old, fp_old->pages * PAGE_SIZE);
 		fp->pages = pages;
 		fp->aux->prog = fp;
+#if defined(CONFIG_NET) && defined(CONFIG_BPF_SYSCALL)
+		bpf_prog_dev_bound_moved(fp);
+#endif
 
 		/* We keep fp->aux from fp_old around in the new
 		 * reallocated structure.
@@ -1070,6 +1073,9 @@ void bpf_jit_prog_release_other(struct bpf_prog *fp, struct bpf_prog *fp_other)
 	 * know whether fp here is the clone or the original.
 	 */
 	fp->aux->prog = fp;
+#if defined(CONFIG_NET) && defined(CONFIG_BPF_SYSCALL)
+	bpf_prog_dev_bound_moved(fp);
+#endif
 	bpf_prog_clone_free(fp_other);
 }
 
