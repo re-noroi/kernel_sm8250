@@ -1306,16 +1306,10 @@ NOKPROBE_SYMBOL(kretprobe_perf_func);
 
 int bpf_get_kprobe_info(const struct perf_event *event, u32 *fd_type,
 			const char **symbol, u64 *probe_offset,
-			u64 *probe_addr, bool perf_type_tracepoint)
+			u64 *probe_addr)
 {
-	const char *pevent = trace_event_name(event->tp_event);
-	const char *group = event->tp_event->class->system;
-	struct trace_kprobe *tk;
+	struct trace_kprobe *tk = event->tp_event->data;
 
-	if (perf_type_tracepoint)
-		tk = find_trace_kprobe(pevent, group);
-	else
-		tk = event->tp_event->data;
 	if (!tk)
 		return -EINVAL;
 

@@ -1143,16 +1143,10 @@ static void uretprobe_perf_func(struct trace_uprobe *tu, unsigned long func,
 
 int bpf_get_uprobe_info(const struct perf_event *event, u32 *fd_type,
 			const char **filename, u64 *probe_offset,
-			u64 *probe_addr, bool perf_type_tracepoint)
+			u64 *probe_addr)
 {
-	const char *pevent = trace_event_name(event->tp_event);
-	const char *group = event->tp_event->class->system;
-	struct trace_uprobe *tu;
+	struct trace_uprobe *tu = event->tp_event->data;
 
-	if (perf_type_tracepoint)
-		tu = find_probe_event(pevent, group);
-	else
-		tu = event->tp_event->data;
 	if (!tu)
 		return -EINVAL;
 

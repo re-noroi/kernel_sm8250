@@ -1267,7 +1267,7 @@ int perf_event_attach_bpf_prog(struct perf_event *event,
 		goto unlock;
 
 	/* set the new array to event->tp_event and set event->prog */
-	event->prog = prog;
+	WRITE_ONCE(event->prog, prog);
 	rcu_assign_pointer(event->tp_event->prog_array, new_array);
 	bpf_prog_array_free(old_array);
 
@@ -1298,8 +1298,7 @@ void perf_event_detach_bpf_prog(struct perf_event *event)
 		bpf_prog_array_free(old_array);
 	}
 
-	bpf_prog_put(event->prog);
-	event->prog = NULL;
+	bpf_prog_put(xchg(&event->prog, NULL));
 
 unlock:
 	mutex_unlock(&bpf_event_mutex);
@@ -1441,6 +1440,7 @@ int bpf_probe_unregister(struct bpf_raw_event_map *btp, struct bpf_prog *prog)
 	return tracepoint_probe_unregister(btp->tp, (void *)btp->bpf_func, prog);
 }
 
+/* On success the caller releases *buf with kfree_const() */
 int bpf_get_perf_event_info(const struct perf_event *event, u32 *prog_id,
 			    u32 *fd_type, const char **buf,
 			    u64 *probe_offset, u64 *probe_addr)
@@ -1449,15 +1449,21 @@ int bpf_get_perf_event_info(const struct perf_event *event, u32 *prog_id,
 	struct bpf_prog *prog;
 	int flags, err = 0;
 
-	prog = event->prog;
+	/* Each 4.19 probe owns its trace event; use the pinned call directly. */
+	mutex_lock(&event_mutex);
+
+	rcu_read_lock();
+	prog = READ_ONCE(event->prog);
 	if (!prog)
-		return -ENOENT;
+		err = -ENOENT;
+	else if (prog->type == BPF_PROG_TYPE_PERF_EVENT)
+		err = -EOPNOTSUPP;
+	else
+		*prog_id = prog->aux->id;
+	rcu_read_unlock();
+	if (err)
+		goto out;
 
-	/* not supporting BPF_PROG_TYPE_PERF_EVENT yet */
-	if (prog->type == BPF_PROG_TYPE_PERF_EVENT)
-		return -EOPNOTSUPP;
-
-	*prog_id = prog->aux->id;
 	flags = event->tp_event->flags;
 	is_tracepoint = flags & TRACE_EVENT_FL_TRACEPOINT;
 	is_syscall_tp = is_syscall_trace_event(event->tp_event);
@@ -1478,16 +1484,22 @@ int bpf_get_perf_event_info(const struct perf_event *event, u32 *prog_id,
 #ifdef CONFIG_KPROBE_EVENTS
 		if (flags & TRACE_EVENT_FL_KPROBE)
 			err = bpf_get_kprobe_info(event, fd_type, buf,
-						  probe_offset, probe_addr,
-						  event->attr.type == PERF_TYPE_TRACEPOINT);
+						  probe_offset, probe_addr);
 #endif
 #ifdef CONFIG_UPROBE_EVENTS
 		if (flags & TRACE_EVENT_FL_UPROBE)
 			err = bpf_get_uprobe_info(event, fd_type, buf,
-						  probe_offset, probe_addr,
-						  event->attr.type == PERF_TYPE_TRACEPOINT);
+						  probe_offset, probe_addr);
 #endif
 	}
 
+	if (!err && *buf) {
+		*buf = kstrdup_const(*buf, GFP_KERNEL);
+		if (!*buf)
+			err = -ENOMEM;
+	}
+
+out:
+	mutex_unlock(&event_mutex);
 	return err;
 }
