@@ -1401,6 +1401,7 @@ EXPORT_SYMBOL(key_link);
 int key_unlink(struct key *keyring, struct key *key)
 {
 	struct assoc_array_edit *edit;
+	const void *object;
 	int ret;
 
 	key_check(keyring);
@@ -1410,6 +1411,13 @@ int key_unlink(struct key *keyring, struct key *key)
 		return -ENOTDIR;
 
 	down_write(&keyring->sem);
+
+	object = assoc_array_find(&keyring->keys, &keyring_assoc_array_ops,
+				  &key->index_key);
+	if (!object || keyring_ptr_to_key(object) != key) {
+		ret = -ENOENT;
+		goto error;
+	}
 
 	edit = assoc_array_delete(&keyring->keys, &keyring_assoc_array_ops,
 				  &key->index_key);
