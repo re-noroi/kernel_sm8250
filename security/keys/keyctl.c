@@ -28,8 +28,6 @@
 #include <keys/request_key_auth-type.h>
 #include "internal.h"
 
-#define KEY_MAX_DESC_SIZE 4096
-
 static int key_get_type_from_user(char *type,
 				  const char __user *_type,
 				  unsigned len)
