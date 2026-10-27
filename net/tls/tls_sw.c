@@ -35,6 +35,7 @@
  */
 
 #include <linux/bug.h>
+#include <linux/fs.h>
 #include <linux/sched/signal.h>
 #include <linux/module.h>
 #include <linux/splice.h>
@@ -990,12 +991,16 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
 	long timeo;
 	int chunk;
 	bool zc = false;
+	bool nonblock;
+
+	nonblock = flags & SPLICE_F_NONBLOCK ||
+		   sock->file->f_flags & O_NONBLOCK;
 
 	lock_sock(sk);
 
-	timeo = sock_rcvtimeo(sk, flags & SPLICE_F_NONBLOCK);
+	timeo = sock_rcvtimeo(sk, nonblock);
 
-	skb = tls_wait_data(sk, flags & SPLICE_F_NONBLOCK, timeo, &err);
+	skb = tls_wait_data(sk, nonblock, timeo, &err);
 	if (!skb)
 		goto splice_read_end;
 
