@@ -4060,12 +4060,14 @@ BPF_CALL_5(bpf_setsockopt, struct bpf_sock_ops_kern *, bpf_sock,
 				if (val <= 0 || tp->data_segs_out > tp->syn_data)
 					ret = -EINVAL;
 				else
-					tp->snd_cwnd = val;
+					tp->snd_cwnd = min_t(u32, val,
+							     tp->snd_cwnd_clamp);
 				break;
 			case TCP_BPF_SNDCWND_CLAMP:
 				if (val <= 0) {
 					ret = -EINVAL;
 				} else {
+					val = min_t(u32, val, TCP_MAX_SND_CWND);
 					tp->snd_cwnd_clamp = val;
 					tp->snd_ssthresh = val;
 				}
