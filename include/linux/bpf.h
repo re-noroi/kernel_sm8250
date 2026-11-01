@@ -11,6 +11,7 @@
 
 #include <linux/workqueue.h>
 #include <linux/file.h>
+#include <linux/capability.h>
 #include <linux/percpu.h>
 #include <linux/err.h>
 #include <linux/rbtree_latch.h>
@@ -895,6 +896,11 @@ bpf_base_func_proto(enum bpf_func_id func_id)
 }
 
 #endif /* CONFIG_BPF_SYSCALL */
+
+static inline bool bpf_net_capable(void)
+{
+	return capable(CAP_NET_ADMIN) || capable(CAP_SYS_ADMIN);
+}
 
 static inline struct bpf_prog *bpf_prog_get_type(u32 ufd,
 						 enum bpf_prog_type type)

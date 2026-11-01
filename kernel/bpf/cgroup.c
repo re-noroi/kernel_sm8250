@@ -362,9 +362,13 @@ int __cgroup_bpf_detach(struct cgroup *cgrp, struct bpf_prog *prog,
 			return -ENOENT;
 	} else {
 		/* to maintain backward compatibility NONE and OVERRIDE cgroups
-		 * allow detaching with invalid FD (prog==NULL)
+		 * allow detaching with invalid FD (prog==NULL) in legacy mode.
+		 * Without the FD of the attached program the caller needs
+		 * CAP_NET_ADMIN or CAP_SYS_ADMIN in the initial user namespace.
 		 */
 		pl = list_first_entry(progs, typeof(*pl), node);
+		if (pl->prog != prog && !bpf_net_capable())
+			return -EPERM;
 		old_prog = pl->prog;
 		pl->prog = NULL;
 	}
