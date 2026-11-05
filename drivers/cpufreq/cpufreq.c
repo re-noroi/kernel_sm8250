@@ -2511,11 +2511,15 @@ static int cpufreq_boost_set_sw(int state)
 	return ret;
 }
 
+static DEFINE_MUTEX(cpufreq_boost_mutex);
+
 int cpufreq_boost_trigger_state(int state)
 {
 	unsigned long flags;
 	bool boost_enabled;
 	int ret = -EOPNOTSUPP;
+
+	guard(mutex)(&cpufreq_boost_mutex);
 
 	/*
 	 * Don't compare 'cpufreq_driver->boost_enabled' with 'state' here to
