@@ -1399,20 +1399,14 @@ skip_init_ctx:
 
 	build_prologue(&ctx, was_classic);
 
-	if (build_body(&ctx, extra_pass)) {
-		bpf_jit_binary_free(header);
-		prog = orig_prog;
-		goto out_off;
-	}
+	if (build_body(&ctx, extra_pass))
+		goto out_free_hdr;
 
 	build_epilogue(&ctx);
 
 	/* 3. Extra pass to validate JITed code. */
-	if (validate_code(&ctx)) {
-		bpf_jit_binary_free(header);
-		prog = orig_prog;
-		goto out_off;
-	}
+	if (validate_code(&ctx))
+		goto out_free_hdr;
 
 	/* And we're done. */
 	if (bpf_jit_enable > 1)
@@ -1424,22 +1418,10 @@ skip_init_ctx:
 		if (extra_pass && ctx.idx != jit_data->ctx.idx) {
 			pr_err_once("multi-func JIT bug %d != %d\n",
 				    ctx.idx, jit_data->ctx.idx);
-			bpf_jit_binary_free(header);
-			prog->bpf_func = NULL;
-			prog->jited = 0;
-			prog->jited_len = 0;
-			goto out_off;
+			goto out_free_hdr;
 		}
-		if (bpf_jit_binary_lock_ro(header)) {
-			bpf_jit_binary_free(header);
-			if (extra_pass) {
-				prog->bpf_func = NULL;
-				prog->jited = 0;
-				prog->jited_len = 0;
-			}
-			prog = orig_prog;
-			goto out_off;
-		}
+		if (bpf_jit_binary_lock_ro(header))
+			goto out_free_hdr;
 		trace_android_vh_set_memory_ro((unsigned long)header,
 					       header->size >> PAGE_SHIFT);
 		trace_android_vh_set_memory_x((unsigned long)header,
@@ -1470,6 +1452,30 @@ out:
 		bpf_jit_prog_release_other(prog, prog == orig_prog ?
 					   tmp : orig_prog);
 	return prog;
+
+out_free_hdr:
+	if (extra_pass) {
+		prog->bpf_func = NULL;
+		prog->jited = 0;
+		prog->jited_len = 0;
+	}
+	prog->aux->extable = NULL;
+	bpf_jit_binary_free(header);
+	prog = orig_prog;
+	goto out_off;
+}
+
+void bpf_jit_free(struct bpf_prog *prog)
+{
+	struct arm64_jit_data *jit_data = prog->aux->jit_data;
+
+	/* jit_subprogs() can abort before this function's extra pass. */
+	if (jit_data) {
+		kvfree(jit_data->ctx.offset);
+		kfree(jit_data);
+		prog->aux->jit_data = NULL;
+	}
+	__bpf_jit_free(prog);
 }
 
 u64 bpf_jit_alloc_exec_limit(void)
