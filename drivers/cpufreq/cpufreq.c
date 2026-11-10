@@ -2134,7 +2134,15 @@ int cpufreq_driver_target(struct cpufreq_policy *policy,
 
 	down_write(&policy->rwsem);
 
-	ret = __cpufreq_driver_target(policy, target_freq, relation);
+	/*
+	 * The last CPU in the policy may have gone offline after the caller
+	 * obtained it, in which case the policy is inactive and must not be
+	 * used for changing the frequency.
+	 */
+	if (unlikely(policy_is_inactive(policy)))
+		ret = -EBUSY;
+	else
+		ret = __cpufreq_driver_target(policy, target_freq, relation);
 
 	up_write(&policy->rwsem);
 
