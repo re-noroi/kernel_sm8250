@@ -8095,7 +8095,7 @@ static int ufshcd_abort(struct scsi_cmnd *cmd)
 	struct Scsi_Host *host;
 	struct ufs_hba *hba;
 	unsigned long flags;
-	unsigned int tag;
+	int tag;
 	int err = 0;
 	int poll_cnt;
 	u8 resp = 0xF;
