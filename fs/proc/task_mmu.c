@@ -172,6 +172,24 @@ static void seq_print_vma_name(struct seq_file *m, struct vm_area_struct *vma)
 	seq_putc(m, ']');
 }
 
+static void vma_stop(struct proc_maps_private *priv)
+{
+	struct mm_struct *mm = priv->mm;
+
+	release_task_mempolicy(priv);
+	up_read(&mm->mmap_sem);
+	mmput(mm);
+}
+
+/* Keep the 4.19 seq_file position cache; the VMA list is gone, so the
+ * next read simply resumes at the end of the VMA just shown.
+ */
+static void m_cache_vma(struct seq_file *m, struct vm_area_struct *vma)
+{
+	if (m->count < m->size)	/* vma is copied successfully */
+		m->version = vma->vm_end;
+}
+
 static struct vm_area_struct *proc_get_vma(struct proc_maps_private *priv,
 						loff_t *ppos)
 {
@@ -218,7 +236,7 @@ static void *m_start(struct seq_file *m, loff_t *ppos)
 	return proc_get_vma(priv, ppos);
 }
 
-static void *m_next(struct seq_file *m, void *v, loff_t *pos)
+static void *m_next(struct seq_file *m, void *v, loff_t *ppos)
 {
 	if (*ppos == -2UL) {
 		*ppos = -1UL;
@@ -1188,7 +1206,6 @@ static ssize_t clear_refs_write(struct file *file, const char __user *buf,
 	mm = get_task_mm(task);
 	if (mm) {
 		MA_STATE(mas, &mm->mm_mt, 0, 0);
-		struct mmu_notifier_range range;
 		struct clear_refs_private cp = {
 			.type = type,
 		};
@@ -1251,7 +1268,7 @@ static ssize_t clear_refs_write(struct file *file, const char __user *buf,
 		}
 		walk_page_range(mm, 0, -1, &clear_refs_walk_ops, &cp);
 		if (type == CLEAR_REFS_SOFT_DIRTY) {
-			mmu_notifier_invalidate_range_end(&range);
+			mmu_notifier_invalidate_range_end(mm, 0, -1);
 			flush_tlb_mm(mm);
 			dec_tlb_flush_pending(mm);
 		}
