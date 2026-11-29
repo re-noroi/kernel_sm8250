@@ -3477,7 +3477,7 @@ int swapcache_prepare(swp_entry_t entry)
 
 void swapcache_clear(swp_entry_t entry)
 {
-	struct swap_info_struct *si = get_swap_device(entry);
+	struct swap_info_struct *si = swp_swap_info(entry);
 	unsigned long offset;
 	struct swap_cluster_info *ci;
 	unsigned char usage;
@@ -3491,7 +3491,6 @@ void swapcache_clear(swp_entry_t entry)
 	unlock_cluster_or_swap_info(si, ci);
 	if (!usage)
 		free_swap_slot(entry);
-	put_swap_device(si);
 }
 
 struct swap_info_struct *swp_swap_info(swp_entry_t entry)
