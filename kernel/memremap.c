@@ -149,7 +149,7 @@ static void devm_memremap_pages_release(void *data)
 	}
 	mem_hotplug_done();
 
-	untrack_pfn(NULL, PHYS_PFN(align_start), align_size);
+	untrack_pfn(NULL, PHYS_PFN(align_start), align_size, true);
 	pgmap_radix_release(res, -1);
 	dev_WARN_ONCE(dev, pgmap->altmap.alloc,
 		      "%s: failed to free all reserved pages\n", __func__);
@@ -306,7 +306,7 @@ void *devm_memremap_pages(struct device *dev, struct dev_pagemap *pgmap)
  err_add_memory:
 	kasan_remove_zero_shadow(__va(align_start), align_size);
  err_kasan:
-	untrack_pfn(NULL, PHYS_PFN(align_start), align_size);
+	untrack_pfn(NULL, PHYS_PFN(align_start), align_size, true);
  err_pfn_remap:
  err_radix:
 	pgmap_radix_release(res, pgoff);
