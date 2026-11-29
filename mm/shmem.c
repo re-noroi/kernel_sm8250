@@ -2230,7 +2230,7 @@ static int shmem_mmap(struct file *file, struct vm_area_struct *vma)
 		 * read-only mapping, take care to not allow mprotect to revert
 		 * protections.
 		 */
-		vma->vm_flags &= ~(VM_MAYWRITE);
+		vm_flags_clear(vma, VM_MAYWRITE);
 	}
 
 	file_accessed(file);
