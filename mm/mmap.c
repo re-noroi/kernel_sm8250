@@ -142,7 +142,7 @@ static void __remove_shared_vm_struct(struct vm_area_struct *vma,
 {
 	if (vma->vm_flags & VM_DENYWRITE)
 		atomic_inc(&file_inode(file)->i_writecount);
-	if (vma->vm_flags & VM_SHARED)
+	if (vma_is_shared_maywrite(vma))
 		mapping_unmap_writable(mapping);
 
 	flush_dcache_mmap_lock(mapping);
@@ -1648,7 +1648,7 @@ unsigned long mmap_region(struct file *file, unsigned long addr,
 	}
 
 	/* Unmap any existing mapping in the area */
-	if (do_mas_munmap(&mas, mm, addr, len, uf, false))
+	if (do_munmap(mm, addr, len, uf))
 		return -ENOMEM;
 
 	/*
@@ -2615,7 +2615,7 @@ do_mas_align_munmap(struct ma_state *mas, struct vm_area_struct *vma,
 	int error = -ENOMEM;
 	MA_STATE(mas_detach, &mt_detach, 0, 0);
 	mt_init_flags(&mt_detach, MT_FLAGS_LOCK_EXTERN);
-	mt_set_external_lock(&mt_detach, &mm->mmap_lock);
+	mt_set_external_lock(&mt_detach, &mm->mmap_sem);
 
 	if (mas_preallocate(mas, vma, GFP_KERNEL))
 		return -ENOMEM;
@@ -3208,6 +3208,7 @@ void exit_mmap(struct mm_struct *mm)
 		up_write(&mm->mmap_sem);
 	}
 
+	mmap_write_lock(mm);
 	if (mm->locked_vm) {
 		mas_for_each(&mas, vma, ULONG_MAX) {
 			if (vma->vm_flags & VM_LOCKED) {
@@ -3252,7 +3253,6 @@ void exit_mmap(struct mm_struct *mm)
 
 	BUG_ON(count != mm->map_count);
 
-	trace_exit_mmap(mm);
 	__mt_destroy(&mm->mm_mt);
 	mmap_write_unlock(mm);
 	vm_unacct_memory(nr_accounted);
