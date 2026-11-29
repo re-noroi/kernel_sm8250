@@ -1105,7 +1105,7 @@ static int hmm_devmem_pages_create(struct hmm_devmem *devmem)
 	return 0;
 
 error_add_memory:
-	untrack_pfn(NULL, PHYS_PFN(align_start), align_size);
+	untrack_pfn(NULL, PHYS_PFN(align_start), align_size, true);
 error_radix:
 	hmm_devmem_radix_release(devmem->resource);
 error:
