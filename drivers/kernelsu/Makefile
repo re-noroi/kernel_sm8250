@@ -13,7 +13,7 @@ $(info -- KDIR: $(KDIR))
 $(info -- MDIR: $(MDIR))
 
 # MINIMAL_SUPPORTED_KERNEL
-CFLAGS_ksu.o += -DKSU_VERSION=32746
+CFLAGS_ksu.o += -DKSU_VERSION=32758
 
 KSU_PACKAGE_NAME := me.weishu.kernelsu
 KSU_EXPECTED_SIZE := 0x033b
