@@ -553,12 +553,13 @@ retry:
 		goto out;
 
 	task_anon = get_mm_counter(mm, MM_ANONPAGES);
-	task_swap = get_mm_counter(mm, MM_SWAPENTS);
+	down_write(&mm->mmap_sem);
+	VMA_ITERATOR(vmi, mm, 0);
 
 
 	down_read(&mm->mmap_sem);
 
-	for (vma = mm->mmap; vma; vma = vma->vm_next) {
+	for_each_vma(vmi, vma) {
 		if (vma->vm_flags & VM_NANDSWAP)
 			continue;
 
@@ -576,11 +577,11 @@ retry:
 					   &walk, vma);
 		if (err == -1)
 			break;
-		vma->vm_flags |= VM_NANDSWAP;
+		vm_flags_set(vma, VM_NANDSWAP);
 	}
 
 	flush_tlb_mm(mm);
-	up_read(&mm->mmap_sem);
+	up_write(&mm->mmap_sem);
 	mmput(mm);
 	if (err) {
 		err = 0;
@@ -796,8 +797,9 @@ static ssize_t reclaim_anon(struct task_struct *task)
 	rp.nr_scanned = 0;
 	rp.type = ntask->type;
 
-	down_read(&mm->mmap_sem);
-	for (vma = mm->mmap; vma; vma = vma->vm_next) {
+	down_write(&mm->mmap_sem);
+	VMA_ITERATOR(vmi, mm, 0);
+	for_each_vma(vmi, vma) {
 		if (is_vm_hugetlb_page(vma))
 			continue;
 
@@ -814,13 +816,13 @@ static ssize_t reclaim_anon(struct task_struct *task)
 		rp.vma = vma;
 		walk_page_range_hook(mm, vma->vm_start, vma->vm_end,
 				     &reclaim_walk, &rp);
-		vma->vm_flags &= ~VM_NANDSWAP;
+		vm_flags_clear(vma, VM_NANDSWAP);
 		if (!rp.nr_to_reclaim)
 			break;
 	}
 
 	flush_tlb_mm(mm);
-	up_read(&mm->mmap_sem);
+	up_write(&mm->mmap_sem);
 #ifdef CONFIG_OPLUS_NANDSWAP_DEBUG
 	a_task_anon = get_mm_counter(mm, MM_ANONPAGES);
 	a_task_swap = get_mm_counter(mm, MM_SWAPENTS);
@@ -1012,7 +1014,8 @@ static bool drop_swapcache_task(struct task_struct *task)
 	rp.nr_scanned = 0;
 
 	down_read(&mm->mmap_sem);
-	for (vma = mm->mmap; vma; vma = vma->vm_next) {
+	VMA_ITERATOR(vmi, mm, 0);
+	for_each_vma(vmi, vma) {
 		if (is_vm_hugetlb_page(vma))
 			continue;
 
@@ -1174,7 +1177,8 @@ static unsigned long swap_ratio_task(struct task_struct *task, unsigned long typ
 
 
 	down_read(&mm->mmap_sem);
-	for (vma = mm->mmap; vma; vma = vma->vm_next) {
+	VMA_ITERATOR(vmi, mm, 0);
+	for_each_vma(vmi, vma) {
 		if (is_vm_hugetlb_page(vma))
 			continue;
 
