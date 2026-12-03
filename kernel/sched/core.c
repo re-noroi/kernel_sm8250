@@ -1983,27 +1983,6 @@ struct set_affinity_pending {
 	struct migration_arg	arg;
 };
 
-/*
- * Move (not current) task off this CPU, onto the destination CPU. We're doing
- * this because either it can't run here any more (set_cpus_allowed()
- * away from this CPU, or CPU going down), or because we're
- * attempting to rebalance this task on exec (sched_exec).
- *
- * So we race with normal scheduler movements, but that's OK, as long
- * as the task is no longer on this CPU.
- */
-static struct rq *__migrate_task(struct rq *rq, struct rq_flags *rf,
-				 struct task_struct *p, int dest_cpu)
-{
-	/* Affinity changed (again). */
-	if (!is_cpu_allowed(p, dest_cpu))
-		return rq;
-
-	rq = move_queued_task(rq, rf, p, dest_cpu);
-
-	return rq;
-}
-
 /* The chosen destination can go offline while the stopper is pending. */
 static struct rq *move_affinity_task(struct rq *rq, struct rq_flags *rf,
 				     struct task_struct *p, int cpu)
@@ -2075,7 +2054,7 @@ static int migration_cpu_stop(void *data)
 	local_irq_save(rf.flags);
 	/*
 	 * We need to explicitly wake pending tasks before running
-	 * __migrate_task() such that we will not miss enforcing cpus_ptr
+	 * move_queued_task() so that we will not miss enforcing cpus_ptr
 	 * during wakeups, see set_cpus_allowed_ptr()'s TASK_WAKING test.
 	 */
 	flush_smp_call_function_from_idle();
@@ -2107,13 +2086,7 @@ static int migration_cpu_stop(void *data)
 		}
 
 		if (task_on_rq_queued(p)) {
-			if (pending) {
-				rq = move_affinity_task(rq, &rf, p, arg->dest_cpu);
-			} else {
-				update_rq_clock(rq);
-				if (arg->dest_cpu != rq->cpu)
-					rq = __migrate_task(rq, &rf, p, arg->dest_cpu);
-			}
+			rq = move_affinity_task(rq, &rf, p, arg->dest_cpu);
 		} else {
 			p->wake_cpu = arg->dest_cpu;
 		}
@@ -7842,7 +7815,7 @@ static int __balance_push_cpu_stop(void *arg)
 		update_rq_clock(rq);
 		cpu = select_fallback_rq(rq->cpu, p);
 		if (cpu != rq->cpu)
-			rq = __migrate_task(rq, &rf, p, cpu);
+			rq = move_queued_task(rq, &rf, p, cpu);
 	}
 	rq_unlock(rq, &rf);
 	raw_spin_unlock_irq(&p->pi_lock);
