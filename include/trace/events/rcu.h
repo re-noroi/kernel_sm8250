@@ -609,11 +609,39 @@ TRACE_EVENT(rcu_invoke_kvfree_callback,
 );
 
 /*
+ * Tracepoint for the invocation of a bulk RCU callback of the special
+ * kvfree() form.  The first argument is the RCU flavor, the second
+ * argument is the number of pointers to be freed, and the third
+ * argument is the array of pointers.
+ */
+TRACE_EVENT(rcu_invoke_kfree_bulk_callback,
+
+	TP_PROTO(const char *rcuname, unsigned long nr_records, void **p),
+
+	TP_ARGS(rcuname, nr_records, p),
+
+	TP_STRUCT__entry(
+		__field(const char *, rcuname)
+		__field(unsigned long, nr_records)
+		__field(void **, p)
+	),
+
+	TP_fast_assign(
+		__entry->rcuname = rcuname;
+		__entry->nr_records = nr_records;
+		__entry->p = p;
+	),
+
+	TP_printk("%s bulk=0x%p nr_records=%lu",
+		__entry->rcuname, __entry->p, __entry->nr_records)
+);
+
+/*
  * Tracepoint for a normal synchronize_rcu() states. The first argument
  * is the RCU flavor, the second argument is a pointer to rcu_head the
  * last one is an event.
  */
-TRACE_EVENT_RCU(rcu_sr_normal,
+TRACE_EVENT(rcu_sr_normal,
 
 	TP_PROTO(const char *rcuname, struct rcu_head *rhp, const char *srevent),
 
@@ -786,11 +814,13 @@ TRACE_EVENT(rcu_barrier,
 	do { } while (0)
 #define trace_rcu_invoke_callback(rcuname, rhp) do { } while (0)
 #define trace_rcu_invoke_kvfree_callback(rcuname, rhp, offset) do { } while (0)
+#define trace_rcu_invoke_kfree_bulk_callback(rcuname, nr_records, p) do { } while (0)
 #define trace_rcu_batch_end(rcuname, callbacks_invoked, cb, nr, iit, risk) \
 	do { } while (0)
 #define trace_rcu_torture_read(rcutorturename, rhp, secs, c_old, c) \
 	do { } while (0)
 #define trace_rcu_barrier(name, s, cpu, cnt, done) do { } while (0)
+#define trace_rcu_sr_normal(rcuname, rhp, srevent) do { } while (0)
 #define trace_rcu_segcb_stats(rs, ctx) do { } while (0)
 
 #endif /* #else #ifdef CONFIG_RCU_TRACE */
