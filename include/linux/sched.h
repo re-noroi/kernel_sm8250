@@ -1379,6 +1379,7 @@ struct task_struct {
 #endif
 #ifdef CONFIG_DEBUG_ATOMIC_SLEEP
 	unsigned long			task_state_change;
+	int				non_block_count;
 #endif
 	int				pagefault_disabled;
 #ifdef CONFIG_MMU
