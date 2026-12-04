@@ -24,6 +24,7 @@
 #include <linux/suspend.h>
 #include <linux/tick.h>
 #include <linux/context_tracking.h>
+#include <linux/fie.h>
 #include <trace/events/power.h>
 
 #include "cpuidle.h"
