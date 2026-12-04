@@ -68,6 +68,15 @@
 
 #define atomic_read(v)			READ_ONCE((v)->counter)
 #define atomic_set(v, i)		WRITE_ONCE(((v)->counter), (i))
+/*
+ * arch_atomic_* aliases. Architecture-independent code (notably
+ * context_tracking) uses these names; arm64 does not implement
+ * ARCH_ATOMIC in this tree, so provide the few used here.
+ */
+#define arch_atomic_read(v)		atomic_read(v)
+#define arch_atomic_set(v, i)		atomic_set(v, i)
+#define arch_atomic_add(i, v)		atomic_add(i, v)
+#define arch_atomic_sub(i, v)		atomic_sub(i, v)
 
 #define atomic_add_return_relaxed	atomic_add_return_relaxed
 #define atomic_add_return_acquire	atomic_add_return_acquire
