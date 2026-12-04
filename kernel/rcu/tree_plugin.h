@@ -1159,7 +1159,7 @@ static bool rcu_is_callbacks_nocb_kthread(struct rcu_data *rdp)
  * Is the current CPU running the RCU-callbacks kthread?
  * Caller must have preemption disabled.
  */
-static bool rcu_is_callbacks_kthread(struct rcu_data *rdp)
+static bool __maybe_unused rcu_is_callbacks_kthread(struct rcu_data *rdp)
 {
 	return rdp->rcu_cpu_kthread_task == current ||
 			rcu_is_callbacks_nocb_kthread(rdp);
