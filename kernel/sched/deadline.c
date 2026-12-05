@@ -2788,6 +2788,16 @@ int dl_cpu_busy(int cpu, struct task_struct *p)
 	struct dl_bw *dl_b;
 	bool overflow;
 
+	/*
+	 * When cgroup v2 is in use, a cpuset's cpus_allowed mask may be empty,
+	 * which means it just inherits the effective CPUs of its parent.  If
+	 * cpuset_can_attach() then hands such a mask to task_can_attach(),
+	 * cpumask_any_and() reports nr_cpu_ids, and dl_bw_of() below would
+	 * index the per-CPU runqueue arrays out of bounds.  Refuse instead.
+	 */
+	if (unlikely(cpu >= nr_cpu_ids))
+		return -EINVAL;
+
 	rcu_read_lock_sched();
 	dl_b = dl_bw_of(cpu);
 	raw_spin_lock_irqsave(&dl_b->lock, flags);
