@@ -986,7 +986,7 @@ static void wake_up_worker(struct worker_pool *pool)
  * Set @flags in @worker->flags and adjust nr_running accordingly.
  *
  * CONTEXT:
- * raw_spin_lock_irq(pool->lock)
+ * spin_lock_irq(pool->lock)
  */
 static inline void worker_set_flags(struct worker *worker, unsigned int flags)
 {
@@ -1011,7 +1011,7 @@ static inline void worker_set_flags(struct worker *worker, unsigned int flags)
  * Clear @flags in @worker->flags and adjust nr_running accordingly.
  *
  * CONTEXT:
- * raw_spin_lock_irq(pool->lock)
+ * spin_lock_irq(pool->lock)
  */
 static inline void worker_clr_flags(struct worker *worker, unsigned int flags)
 {
@@ -1192,7 +1192,7 @@ void wq_worker_sleeping(struct task_struct *task)
 	 * and nr_running has been reset.
 	 */
 	if (worker->flags & WORKER_NOT_RUNNING) {
-		raw_spin_unlock_irq(&pool->lock);
+		spin_unlock_irq(&pool->lock);
 		return;
 	}
 
@@ -1250,7 +1250,7 @@ void wq_worker_tick(struct task_struct *task)
 	    wq_cpu_intensive_thresh_us * NSEC_PER_USEC)
 		return;
 
-	raw_spin_lock(&pool->lock);
+	spin_lock(&pool->lock);
 
 	worker_set_flags(worker, WORKER_CPU_INTENSIVE);
 	wq_cpu_intensive_report(worker->current_func);
@@ -1261,7 +1261,7 @@ void wq_worker_tick(struct task_struct *task)
 		wake_up_worker(pool);
 	}
 
-	raw_spin_unlock(&pool->lock);
+	spin_unlock(&pool->lock);
 }
 
 /**
@@ -2282,7 +2282,7 @@ static void idle_worker_timeout(struct timer_list *t)
 	if (work_pending(&pool->idle_cull_work))
 		return;
 
-	raw_spin_lock_irq(&pool->lock);
+	spin_lock_irq(&pool->lock);
 
 	if (too_many_workers(pool)) {
 		struct worker *worker;
@@ -2296,7 +2296,7 @@ static void idle_worker_timeout(struct timer_list *t)
 		if (!do_cull)
 			mod_timer(&pool->idle_timer, expires);
 	}
-	raw_spin_unlock_irq(&pool->lock);
+	spin_unlock_irq(&pool->lock);
 
 	if (do_cull)
 		queue_work(system_unbound_wq, &pool->idle_cull_work);
