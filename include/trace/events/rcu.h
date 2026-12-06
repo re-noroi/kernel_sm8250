@@ -523,7 +523,6 @@ TRACE_EVENT(rcu_segcb_stats,
 );
 
 /*
-/*
  * Tracepoint for marking the beginning rcu_do_batch, performed to start
  * RCU callback invocation.  The first argument is the RCU flavor,
  * the second is the number of lazy callbacks queued, the third is
