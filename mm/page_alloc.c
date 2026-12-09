@@ -2918,17 +2918,31 @@ void drain_zone_pages(struct zone *zone, struct per_cpu_pages *pcp)
  */
 static void drain_pages_zone(unsigned int cpu, struct zone *zone)
 {
-	unsigned long flags;
-	struct per_cpu_pageset *pset;
 	struct per_cpu_pages *pcp;
+	int count;
 
-	local_irq_save(flags);
-	pset = per_cpu_ptr(zone->pageset, cpu);
+	pcp = &per_cpu_ptr(zone->pageset, cpu)->pcp;
 
-	pcp = &pset->pcp;
-	if (pcp->count)
-		free_pcppages_bulk(zone, pcp->count, pcp, 0);
-	local_irq_restore(flags);
+	do {
+		unsigned long flags;
+		int to_drain;
+
+		/*
+		 * Re-read count under irq save on every iteration: the
+		 * count sampled outside the lock can be stale by the time
+		 * we act on it, and the target CPU is either the current
+		 * (pinned) CPU or offline.
+		 */
+		local_irq_save(flags);
+		count = pcp->count;
+		if (count) {
+			to_drain = min(count, READ_ONCE(pcp->batch) <<
+					CONFIG_PCP_BATCH_SCALE_MAX);
+			free_pcppages_bulk(zone, to_drain, pcp, 0);
+			count -= to_drain;
+		}
+		local_irq_restore(flags);
+	} while (count);
 }
 
 /*
