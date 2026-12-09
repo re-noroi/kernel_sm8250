@@ -770,6 +770,11 @@ static int refresh_cpu_vm_stats(bool do_pagesets)
 #endif
 			}
 		}
+		if (do_pagesets) {
+			cond_resched();
+
+			changes += decay_pcp_high(zone, this_cpu_ptr(&p->pcp));
+		}
 #ifdef CONFIG_NUMA
 		for (i = 0; i < NR_VM_NUMA_STAT_ITEMS; i++) {
 			int v;
@@ -784,7 +789,6 @@ static int refresh_cpu_vm_stats(bool do_pagesets)
 		}
 
 		if (do_pagesets) {
-			cond_resched();
 			/*
 			 * Deal with draining the remote pageset of this
 			 * processor
