@@ -69,6 +69,8 @@ struct suspend_stats {
 	int	errno[REC_FAILED_NUM];
 	int	last_failed_step;
 	enum suspend_stat_step	failed_steps[REC_FAILED_NUM];
+	unsigned int failed_suspend_seq;
+	char	failed_suspend_dev[40];
 };
 
 extern struct suspend_stats suspend_stats;
@@ -80,6 +82,20 @@ static inline void dpm_save_failed_dev(const char *name)
 		sizeof(suspend_stats.failed_devs[0]));
 	suspend_stats.last_failed_dev++;
 	suspend_stats.last_failed_dev %= REC_FAILED_NUM;
+}
+
+/*
+ * Record the device that failed a late/noirq suspend.  Kept separate
+ * from the failed_devs[] ring because dpm_suspend_late() and
+ * dpm_suspend_noirq() resume devices before returning an error, and
+ * synchronous resume failures reuse that ring -- which would make the
+ * abort path blame a resume failure for the suspend abort.
+ */
+static inline void dpm_save_failed_suspend_dev(const char *name)
+{
+	strscpy(suspend_stats.failed_suspend_dev, name,
+		sizeof(suspend_stats.failed_suspend_dev));
+	suspend_stats.failed_suspend_seq++;
 }
 
 static inline void dpm_save_failed_errno(int err)
