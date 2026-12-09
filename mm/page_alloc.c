@@ -2853,7 +2853,7 @@ static struct list_head *get_populated_pcp_list(struct zone *zone,
  */
 bool decay_pcp_high(struct zone *zone, struct per_cpu_pages *pcp)
 {
-	int high_min, to_drain, to_drain_batched, batch;
+	int high_min, to_drain, batch;
 	bool todo = false;
 
 	high_min = READ_ONCE(pcp->high_min);
@@ -2864,23 +2864,33 @@ bool decay_pcp_high(struct zone *zone, struct per_cpu_pages *pcp)
 	 * control latency.  This caps pcp->high decrement too.
 	 */
 	if (pcp->high > high_min) {
-		pcp->high = max3(pcp->count - (batch << CONFIG_PCP_BATCH_SCALE_MAX),
-				 pcp->high - (pcp->high >> 3), high_min);
+		WRITE_ONCE(pcp->high,
+			   max3(pcp->count - (batch << CONFIG_PCP_BATCH_SCALE_MAX),
+				pcp->high - (pcp->high >> 3), high_min));
 		if (pcp->high > high_min)
 			todo = true;
 	}
 
-	to_drain = pcp->count - pcp->high;
-	while (to_drain > 0) {
+	/*
+	 * Recompute to_drain on every iteration with IRQs disabled:
+	 * this runs in process context, so an IRQ or a preempting task
+	 * on this CPU may have consumed PCP pages since the last batch.
+	 */
+	for (;;) {
 		unsigned long flags;
+		int to_drain_batched;
+
+		local_irq_save(flags);
+		to_drain = pcp->count - READ_ONCE(pcp->high);
+		if (to_drain <= 0) {
+			local_irq_restore(flags);
+			break;
+		}
 
 		to_drain_batched = min(to_drain, batch);
-		local_irq_save(flags);
 		free_pcppages_bulk(zone, to_drain_batched, pcp, 0);
 		local_irq_restore(flags);
 		todo = true;
-
-		to_drain -= to_drain_batched;
 	}
 
 	return todo;
