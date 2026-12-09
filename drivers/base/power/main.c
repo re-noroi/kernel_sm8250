@@ -1394,6 +1394,7 @@ static void async_suspend_noirq(void *data, async_cookie_t cookie)
 	error = __device_suspend_noirq(dev, pm_transition, true);
 	if (error) {
 		dpm_save_failed_dev(dev_name(dev));
+		dpm_save_failed_suspend_dev(dev_name(dev));
 		pm_dev_err(dev, pm_transition, " async", error);
 	}
 
@@ -1440,6 +1441,7 @@ int dpm_noirq_suspend_devices(pm_message_t state)
 		if (error) {
 			pm_dev_err(dev, state, " noirq", error);
 			dpm_save_failed_dev(dev_name(dev));
+			dpm_save_failed_suspend_dev(dev_name(dev));
 			put_device(dev);
 			break;
 		}
@@ -1599,6 +1601,7 @@ static void async_suspend_late(void *data, async_cookie_t cookie)
 	error = __device_suspend_late(dev, pm_transition, true);
 	if (error) {
 		dpm_save_failed_dev(dev_name(dev));
+		dpm_save_failed_suspend_dev(dev_name(dev));
 		pm_dev_err(dev, pm_transition, " async", error);
 	}
 	put_device(dev);
@@ -1646,6 +1649,7 @@ int dpm_suspend_late(pm_message_t state)
 		if (error) {
 			pm_dev_err(dev, state, " late", error);
 			dpm_save_failed_dev(dev_name(dev));
+			dpm_save_failed_suspend_dev(dev_name(dev));
 			put_device(dev);
 			break;
 		}

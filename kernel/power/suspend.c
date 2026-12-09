@@ -420,6 +420,28 @@ void __weak arch_suspend_enable_irqs(void)
 	local_irq_enable();
 }
 
+/*
+ * Log why a late/noirq suspend phase aborted.  A device name is only
+ * printed when the phase recorded a suspend failure (see
+ * dpm_save_failed_suspend_dev()); an -EBUSY with no recorded device
+ * is a pending wakeup detected by __device_suspend_late() /
+ * __device_suspend_noirq() before any callback ran.
+ */
+static void log_suspend_phase_abort(const char *phase, int error,
+				    unsigned int seq_before)
+{
+	if (suspend_stats.failed_suspend_seq != seq_before)
+		log_suspend_abort_reason("%s suspend of %s device failed",
+					 phase,
+					 suspend_stats.failed_suspend_dev);
+	else if (error == -EBUSY)
+		log_suspend_abort_reason("%s suspend aborted (%d) by wakeup",
+					 phase, error);
+	else
+		log_suspend_abort_reason("%s suspend aborted (%d), no device failed",
+					 phase, error);
+}
+
 /**
  * suspend_enter - Make the system enter the given sleep state.
  * @state: System sleep state to enter.
@@ -429,19 +451,28 @@ void __weak arch_suspend_enable_irqs(void)
  */
 static int suspend_enter(suspend_state_t state, bool *wakeup)
 {
-	int error, last_dev;
+	unsigned int failed_suspend_seq_before;
+	int error;
 
+	/*
+	 * Only print a device name if this call actually recorded a
+	 * suspend failure, tracked separately in failed_suspend_dev:
+	 * the failed_devs[] ring also keeps names from other phases,
+	 * earlier attempts, and the resume unwind that
+	 * dpm_suspend_late()/dpm_suspend_noirq() run before returning.
+	 * The sequence number tells the cases apart even when the same
+	 * device fails twice in a row.
+	 */
 	error = platform_suspend_prepare(state);
 	if (error)
 		goto Platform_finish;
 
+	failed_suspend_seq_before = suspend_stats.failed_suspend_seq;
 	error = dpm_suspend_late(PMSG_SUSPEND);
 	if (error) {
-		last_dev = suspend_stats.last_failed_dev + REC_FAILED_NUM - 1;
-		last_dev %= REC_FAILED_NUM;
 		pr_err("late suspend of devices failed\n");
-		log_suspend_abort_reason("late suspend of %s device failed",
-					 suspend_stats.failed_devs[last_dev]);
+		log_suspend_phase_abort("late", error,
+					failed_suspend_seq_before);
 		goto Platform_finish;
 	}
 	error = platform_suspend_prepare_late(state);
@@ -453,13 +484,12 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 		goto Platform_early_resume;
 	}
 
+	failed_suspend_seq_before = suspend_stats.failed_suspend_seq;
 	error = dpm_suspend_noirq(PMSG_SUSPEND);
 	if (error) {
-		last_dev = suspend_stats.last_failed_dev + REC_FAILED_NUM - 1;
-		last_dev %= REC_FAILED_NUM;
 		pr_err("noirq suspend of devices failed\n");
-		log_suspend_abort_reason("noirq suspend of %s device failed",
-					 suspend_stats.failed_devs[last_dev]);
+		log_suspend_phase_abort("noirq", error,
+					failed_suspend_seq_before);
 		goto Platform_early_resume;
 	}
 	error = platform_suspend_prepare_noirq(state);
