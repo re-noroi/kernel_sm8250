@@ -33,7 +33,6 @@ struct cass_cpu_cand {
 	unsigned long cap_no_therm;
 	unsigned long cap_orig;
 	unsigned long eff_util;
-	unsigned long hard_util;
 	unsigned long util;
 	unsigned int nr_running;
 	bool fits;
@@ -41,11 +40,13 @@ struct cass_cpu_cand {
 
 static __always_inline
 void cass_cpu_util(struct cass_cpu_cand *c, int p_cpu, unsigned long p_avg,
-		   unsigned long p_est, bool sub_curr, bool cfs_idle)
+		   unsigned long p_est, bool sub_curr, bool cfs_idle,
+		   unsigned long uc_min)
 {
 	struct rq *rq = cpu_rq(c->cpu);
 	struct cfs_rq *cfs_rq = &rq->cfs;
 	unsigned long avg, est = 0, eff_cfs;
+	unsigned long irq, hard_util;
 
 	/*
 	 * Only task_cpu(p) still includes the wakee's PELT contribution.
@@ -75,7 +76,8 @@ void cass_cpu_util(struct cass_cpu_cand *c, int p_cpu, unsigned long p_avg,
 		eff_cfs += max(avg, est);
 
 	/* Get the utilization of everything other than CFS tasks */
-	c->hard_util = cpu_util_rt(rq) + cpu_util_dl(rq) + cpu_util_irq(rq);
+	irq = cpu_util_irq(rq);
+	hard_util = cpu_util_rt(rq) + cpu_util_dl(rq) + irq;
 
 	/*
 	 * Account for lost capacity due to time spent in RT/DL tasks and IRQs.
@@ -83,11 +85,13 @@ void cass_cpu_util(struct cass_cpu_cand *c, int p_cpu, unsigned long p_avg,
 	 * order to produce consistently balanced task placement results between
 	 * CFS and RT tasks when CASS selects a CPU for them.
 	 */
-	c->cap = c->cap_max - min(c->hard_util, c->cap_max - 1);
+	c->cap = c->cap_max - min(hard_util, c->cap_max - 1);
 
 	/* Get the current capacity with thermal pressure excluded */
-	c->cap_no_therm = c->cap_orig - min(c->hard_util, c->cap_orig - 1);
-	c->eff_util = eff_cfs + c->hard_util;
+	c->cap_no_therm = c->cap_orig - min(hard_util, c->cap_orig - 1);
+
+	c->eff_util = max3(eff_cfs + hard_util, uc_min, irq + cpu_bw_dl(rq));
+	c->util = max(c->util, uc_min);
 }
 
 /*
@@ -215,19 +219,22 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	int this_cpu = raw_smp_processor_id();
 	unsigned int nr_cands = 1;
 	int p_cpu = rt ? -1 : task_cpu(p);
-	unsigned long p_avg, p_est, p_util, uc_min;
+	unsigned long p_avg, p_est, p_util, uc_min, uc_max;
 	bool sync_fair = sync && current->sched_class == &fair_sched_class;
 	bool has_idle = false;
 	int cidx = 0, cpu, prev_llc_id;
 
 	/*
-	 * Get the utilization and uclamp minimum threshold for this task. Note
-	 * that RT tasks don't have per-entity load tracking.
+	 * Get the utilization and uclamp thresholds for this task. Note that
+	 * RT tasks don't have per-entity load tracking.
 	 */
 	p_avg = rt ? 0 : task_util(p);
 	p_est = rt || !sched_feat(UTIL_EST) ? 0 : _task_util_est(p);
 	p_util = max(p_avg, p_est);
 	uc_min = uclamp_eff_value(p, UCLAMP_MIN);
+	uc_max = uclamp_eff_value(p, UCLAMP_MAX);
+	if (uc_min > uc_max)
+		uc_min = uc_max;
 
 	/*
 	 * When the LLC spans all CPUs (e.g. DynamIQ), every candidate shares
@@ -305,14 +312,14 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 			curr->exit_lat = 0;
 		}
 
-		/* Get this CPU's capacity and utilization */
 		cass_cpu_util(curr, p_cpu, p_avg, p_est,
 			      sync_fair && cpu == this_cpu,
-			      truly_idle || (sync_idle && sync_fair));
-		curr->eff_util = max(curr->eff_util, uc_min);
+			      truly_idle || (sync_idle && sync_fair),
+			      uc_min);
 
-		/* Account for capacity lost to RT, DL and IRQ activity. */
-		curr->fits = fits_capacity(p_util, curr->cpu);
+		/* Check remaining capacity unless an explicit cap fits. */
+		curr->fits = fits_capacity(p_util, curr->cpu) ||
+			     (uc_max < SCHED_CAPACITY_SCALE && uc_max <= curr->cap_orig);
 
 		/*
 		 * If no CPU has migration headroom, blocked PELT must not
@@ -335,10 +342,6 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		} else if (has_idle) {
 			continue;
 		}
-
-		/* Clamp the utilization to the minimum performance threshold */
-		if (curr->util < uc_min)
-			curr->util = uc_min;
 
 		/*
 		 * Calculate the relative utilization for this CPU candidate
