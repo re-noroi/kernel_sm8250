@@ -4885,7 +4885,8 @@ static inline unsigned long get_actual_cpu_capacity(int cpu)
 {
 	unsigned long capacity = arch_scale_cpu_capacity(cpu);
 
-	capacity -= max(thermal_load_avg(cpu_rq(cpu)), cpufreq_get_pressure(cpu));
+	capacity -= max_t(unsigned long, thermal_load_avg(cpu_rq(cpu)),
+			  cpufreq_get_pressure(cpu));
 
 	return capacity;
 }
