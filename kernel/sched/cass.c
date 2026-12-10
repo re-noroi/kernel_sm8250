@@ -105,7 +105,7 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 	long res;
 
 	/* Prefer the CPU that's not overloaded */
-	if (cass_cmp(b->eff_util / b->cap_max, a->eff_util / a->cap_max))
+	if (cass_cmp(b->eff_util > b->cap_max, a->eff_util > a->cap_max))
 		goto done;
 
 	/* Prefer the CPU that's less overloaded if they're both overloaded */
@@ -256,8 +256,9 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		/* Get the _current_, throttled maximum capacity of this CPU */
 		curr->cap_max = curr->cap_orig - hw_load_avg(rq);
 
-		/* Prefer the CPU that more closely meets the uclamp minimum */
-		if (curr->cap_max < uc_min && curr->cap_max < best->cap_max)
+		/* If both CPUs are overloaded, compare their relative overload. */
+		if (curr->cap_max < uc_min && best != curr &&
+		    best->eff_util <= best->cap_max)
 			continue;
 
 		/*
