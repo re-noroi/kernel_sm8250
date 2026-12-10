@@ -40,29 +40,39 @@ struct cass_cpu_cand {
 };
 
 static __always_inline
-void cass_cpu_util(struct cass_cpu_cand *c, int this_cpu, bool sync)
+void cass_cpu_util(struct cass_cpu_cand *c, int p_cpu, unsigned long p_avg,
+		   unsigned long p_est, bool sub_curr, bool cfs_idle)
 {
 	struct rq *rq = cpu_rq(c->cpu);
 	struct cfs_rq *cfs_rq = &rq->cfs;
-	unsigned long est;
+	unsigned long avg, est = 0, eff_cfs;
 
-	/* Get this CPU's utilization from CFS tasks */
-	c->util = READ_ONCE(cfs_rq->avg.util_avg);
+	/*
+	 * Only task_cpu(p) still includes the wakee's PELT contribution.
+	 * Dequeue already removed its estimate from the runqueue.
+	 */
+	avg = READ_ONCE(cfs_rq->avg.util_avg);
+	if (c->cpu == p_cpu)
+		lsub_positive(&avg, p_avg);
+	if (sub_curr)
+		lsub_positive(&avg, task_util(current));
+
 	if (sched_feat(UTIL_EST)) {
 		est = READ_ONCE(cfs_rq->avg.util_est);
-		if (est > c->util) {
-			/* Don't deduct @current's util from estimated util */
-			sync = false;
-			c->util = est;
-		}
+		if (sub_curr)
+			lsub_positive(&est, _task_util_est(current));
 	}
 
 	/*
-	 * Deduct @current's util from this CPU if this is a sync wake, unless
-	 * @current is an RT task; RT tasks don't have per-entity load tracking.
+	 * Rank relative load as cpu_util() does. For overload, a resident
+	 * with high PELT and a wakee with a high estimate can both need
+	 * the CPU. With no other runnable work after a fair handoff,
+	 * the residual PELT belongs to sleeping tasks.
 	 */
-	if (sync && c->cpu == this_cpu && !rt_task(current))
-		c->util -= min(c->util, task_util(current));
+	c->util = max(avg + p_avg, est + p_est);
+	eff_cfs = max(p_avg, p_est);
+	if (!cfs_idle)
+		eff_cfs += max(avg, est);
 
 	/* Get the utilization of everything other than CFS tasks */
 	c->hard_util = cpu_util_rt(rq) + cpu_util_dl(rq) + cpu_util_irq(rq);
@@ -77,6 +87,7 @@ void cass_cpu_util(struct cass_cpu_cand *c, int this_cpu, bool sync)
 
 	/* Get the current capacity with thermal pressure excluded */
 	c->cap_no_therm = c->cap_orig - min(c->hard_util, c->cap_orig - 1);
+	c->eff_util = eff_cfs + c->hard_util;
 }
 
 /*
@@ -203,7 +214,9 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	struct cass_cpu_cand cands[2], *best = cands;
 	int this_cpu = raw_smp_processor_id();
 	unsigned int nr_cands = 1;
-	unsigned long p_util, uc_min;
+	int p_cpu = rt ? -1 : task_cpu(p);
+	unsigned long p_avg, p_est, p_util, uc_min;
+	bool sync_fair = sync && current->sched_class == &fair_sched_class;
 	bool has_idle = false;
 	int cidx = 0, cpu, prev_llc_id;
 
@@ -211,7 +224,9 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	 * Get the utilization and uclamp minimum threshold for this task. Note
 	 * that RT tasks don't have per-entity load tracking.
 	 */
-	p_util = rt ? 0 : task_util_est(p);
+	p_avg = rt ? 0 : task_util(p);
+	p_est = rt || !sched_feat(UTIL_EST) ? 0 : _task_util_est(p);
+	p_util = max(p_avg, p_est);
 	uc_min = uclamp_eff_value(p, UCLAMP_MIN);
 
 	/*
@@ -290,27 +305,10 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		}
 
 		/* Get this CPU's capacity and utilization */
-		cass_cpu_util(curr, this_cpu, sync);
-
-		/*
-		 * Add @p's utilization to this CPU if it's not @p's CPU, to
-		 * find what this CPU's relative utilization would look like if
-		 * @p were on it.
-		 */
-		if (cpu != task_cpu(p))
-			curr->util += p_util;
-
-		/*
-		 * Calculate the effective utilization for this CPU candidate;
-		 * i.e., the utilization calculated by the CPU governor. This is
-		 * needed to evaluate whether or not a throttled CPU is
-		 * overloaded, since the relative utilization calculation
-		 * disregards thermal pressure. On truly idle CPUs, evaluate
-		 * overload against the wakee's projected CFS demand rather than
-		 * decayed blocked PELT.
-		 */
-		curr->eff_util = max((truly_idle ? p_util : curr->util) +
-				     curr->hard_util, uc_min);
+		cass_cpu_util(curr, p_cpu, p_avg, p_est,
+			      sync_fair && cpu == this_cpu,
+			      truly_idle || (sync_idle && sync_fair));
+		curr->eff_util = max(curr->eff_util, uc_min);
 
 		/* Account for capacity lost to RT, DL and IRQ activity. */
 		curr->fits = fits_capacity(p_util, curr->cpu);
