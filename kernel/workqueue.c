@@ -58,6 +58,8 @@
 
 #include "workqueue_internal.h"
 
+static void apply_wqattrs_lock(void);
+static void apply_wqattrs_unlock(void);
 
 enum worker_pool_flags {
 	/*
@@ -1286,6 +1288,20 @@ static void kick_bh_pool(struct worker_pool *pool)
 		raise_softirq_irqoff(TASKLET_SOFTIRQ);
 }
 
+/*
+ * 4.19 lacks cpumask_any_and_distribute(); rotate from the current CPU
+ * to spread wake-ups across the intersection of @src1 and @src2.
+ */
+static int wq_cpumask_any_and_distribute(const struct cpumask *src1,
+					 const struct cpumask *src2)
+{
+	int cpu = cpumask_next_and(smp_processor_id() - 1, src1, src2);
+
+	if (cpu >= nr_cpu_ids)
+		cpu = cpumask_first_and(src1, src2);
+	return cpu;
+}
+
 /**
  * kick_pool - wake up an idle worker if necessary
  * @pool: pool to kick
@@ -1331,7 +1347,7 @@ static bool kick_pool(struct worker_pool *pool)
 	    !cpumask_test_cpu(p->wake_cpu, pool->attrs->__pod_cpumask)) {
 		struct work_struct *work = list_first_entry(&pool->worklist,
 						struct work_struct, entry);
-		int wake_cpu = cpumask_any_and_distribute(pool->attrs->__pod_cpumask,
+		int wake_cpu = wq_cpumask_any_and_distribute(pool->attrs->__pod_cpumask,
 							  cpu_online_mask);
 		if (wake_cpu < nr_cpu_ids) {
 			p->wake_cpu = wake_cpu;
@@ -2453,7 +2469,6 @@ retry:
 		insert_work(pwq, work, &pwq->inactive_works, work_flags);
 	}
 
-out:
 	spin_unlock(&pool->lock);
 	rcu_read_unlock();
 }
@@ -2948,26 +2963,6 @@ static void wake_dying_workers(struct list_head *cull_list)
 	}
 }
 
-static void wake_dying_workers(struct list_head *cull_list)
-{
-	struct worker *worker, *tmp;
-
-	list_for_each_entry_safe(worker, tmp, cull_list, entry) {
-		list_del_init(&worker->entry);
-		unbind_worker(worker);
-		/*
-		 * If the worker was somehow already running, then it had to be
-		 * in pool->idle_list when set_worker_dying() happened or we
-		 * wouldn't have gotten here.
-		 *
-		 * Thus, the worker must either have observed the WORKER_DIE
-		 * flag, or have set its state to TASK_IDLE. Either way, the
-		 * below will be observed by the worker and is safe to do
-		 * outside of pool->lock.
-		 */
-		wake_up_process(worker->task);
-	}
-}
 
 /**
  * set_worker_dying - Tag a worker for destruction
@@ -5840,12 +5835,12 @@ static void wq_adjust_max_active(struct workqueue_struct *wq)
 			unsigned long irq_flags;
 
 			/* can be called during early boot w/ irq disabled */
-			spin_lock_irqsave(&pwq->pool->lock, flags);
+			spin_lock_irqsave(&pwq->pool->lock, irq_flags);
 			if (pwq_activate_first_inactive(pwq, true)) {
 				activated = true;
 				kick_pool(pwq->pool);
 			}
-			spin_unlock_irqrestore(&pwq->pool->lock, flags);
+			spin_unlock_irqrestore(&pwq->pool->lock, irq_flags);
 		}
 	} while (activated);
 }
@@ -5923,7 +5918,7 @@ struct workqueue_struct *__alloc_workqueue_key(const char *fmt,
 		goto err_free_wq;
 	if (flags & WQ_UNBOUND) {
 		if (alloc_node_nr_active(wq->node_nr_active) < 0)
-			goto err_unreg_lockdep;
+			goto err_free_wq;
 	}
 
 	if (alloc_and_link_pwqs(wq) < 0)
@@ -6219,7 +6214,7 @@ unsigned int work_busy(struct work_struct *work)
 	if (work_pending(work))
 		ret |= WORK_BUSY_PENDING;
 
-	local_irq_save(flags);
+	local_irq_save(irq_flags);
 	pool = get_work_pool(work);
 	if (pool) {
 		spin_lock(&pool->lock);
@@ -6227,7 +6222,7 @@ unsigned int work_busy(struct work_struct *work)
 			ret |= WORK_BUSY_RUNNING;
 		spin_unlock(&pool->lock);
 	}
-	local_irq_restore(flags);
+	local_irq_restore(irq_flags);
 
 	return ret;
 }
@@ -6471,7 +6466,7 @@ void show_one_workqueue(struct workqueue_struct *wq)
 	pr_info("workqueue %s: flags=0x%x\n", wq->name, wq->flags);
 
 	for_each_pwq(pwq, wq) {
-		spin_lock_irqsave(&pwq->pool->lock, flags);
+		spin_lock_irqsave(&pwq->pool->lock, irq_flags);
 		if (!pwq_is_empty(pwq)) {
 			/*
 			 * Defer printing to avoid deadlocks in console
@@ -6482,7 +6477,7 @@ void show_one_workqueue(struct workqueue_struct *wq)
 			show_pwq(pwq);
 			printk_deferred_exit();
 		}
-		spin_unlock_irqrestore(&pwq->pool->lock, flags);
+		spin_unlock_irqrestore(&pwq->pool->lock, irq_flags);
 		/*
 		 * We could be printing a lot from atomic context, e.g.
 		 * sysrq-t -> show_all_workqueues(). Avoid triggering
@@ -6504,7 +6499,7 @@ static void show_one_worker_pool(struct worker_pool *pool)
 	unsigned long irq_flags;
 	unsigned long hung = 0;
 
-	spin_lock_irqsave(&pool->lock, flags);
+	spin_lock_irqsave(&pool->lock, irq_flags);
 	if (pool->nr_workers == pool->nr_idle)
 		goto next_pool;
 
@@ -6532,7 +6527,7 @@ static void show_one_worker_pool(struct worker_pool *pool)
 	pr_cont("\n");
 	printk_deferred_exit();
 next_pool:
-	spin_unlock_irqrestore(&pool->lock, flags);
+	spin_unlock_irqrestore(&pool->lock, irq_flags);
 	/*
 	 * We could be printing a lot from atomic context, e.g.
 	 * sysrq-t -> show_all_workqueues(). Avoid triggering
