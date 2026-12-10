@@ -7175,6 +7175,7 @@ module_param_cb(default_affinity_scope, &wq_affn_dfl_ops, NULL, 0644);
  *
  * Unbound workqueues have the following extra attributes.
  *
+ *  pool_ids	RO int	: the associated pool IDs for each node
  *  nice		RW int	: nice value of the workers
  *  cpumask		RW mask	: bitmask of allowed CPUs for the workers
  *  affinity_scope	RW str  : worker CPU affinity scope (cache, numa, none)
@@ -7242,6 +7243,28 @@ static void apply_wqattrs_unlock(void)
 {
 	mutex_unlock(&wq_pool_mutex);
 	cpus_read_unlock();
+}
+
+static ssize_t wq_pool_ids_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct workqueue_struct *wq = dev_to_wq(dev);
+	const char *delim = "";
+	int node, written = 0;
+
+	cpus_read_lock();
+	rcu_read_lock();
+	for_each_node(node) {
+		written += scnprintf(buf + written, PAGE_SIZE - written,
+				     "%s%d:%d", delim, node,
+				     unbound_pwq_by_node(wq, node)->pool->id);
+		delim = " ";
+	}
+	written += scnprintf(buf + written, PAGE_SIZE - written, "\n");
+	rcu_read_unlock();
+	cpus_read_unlock();
+
+	return written;
 }
 
 static ssize_t wq_nice_show(struct device *dev, struct device_attribute *attr,
@@ -7778,15 +7801,6 @@ static inline void wq_watchdog_init(void) { }
 
 #endif	/* CONFIG_WQ_WATCHDOG */
 
-static void __init restrict_unbound_cpumask(const char *name, const struct cpumask *mask)
-{
-	if (!cpumask_intersects(wq_unbound_cpumask, mask)) {
-		pr_warn("workqueue: Restricting unbound_cpumask (%*pb) with %s (%*pb) leaves no CPU, ignoring\n",
-			cpumask_pr_args(wq_unbound_cpumask), name, cpumask_pr_args(mask));
-		return;
-	}
-
-	cpumask_and(wq_unbound_cpumask, wq_unbound_cpumask, mask);
 static void bh_pool_kick_normal(struct irq_work *irq_work)
 {
 	raise_softirq(TASKLET_SOFTIRQ);
