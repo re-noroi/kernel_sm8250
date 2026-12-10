@@ -2774,6 +2774,19 @@ bool cpus_share_cache(int this_cpu, int that_cpu)
 	return per_cpu(sd_llc_id, this_cpu) == per_cpu(sd_llc_id, that_cpu);
 }
 
+bool cpus_share_resources(int this_cpu, int that_cpu)
+{
+	if (this_cpu == that_cpu)
+		return true;
+
+#ifdef CONFIG_SCHED_SMT
+	if (cpumask_test_cpu(that_cpu, cpu_smt_mask(this_cpu)))
+		return true;
+#endif
+
+	return cpus_share_cache(this_cpu, that_cpu);
+}
+
 #if SCHED_FEAT_TTWU_QUEUE
 static inline bool ttwu_queue_cond(int cpu, int wake_flags)
 {

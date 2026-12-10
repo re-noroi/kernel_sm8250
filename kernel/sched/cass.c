@@ -229,9 +229,9 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 	}
 
 	if (prev_llc_id >= 0) {
-		/* Prefer the CPU that shares a cache with the previous CPU. */
-		if (cass_cmp(per_cpu(sd_llc_id, a->cpu) == prev_llc_id,
-			     per_cpu(sd_llc_id, b->cpu) == prev_llc_id))
+		/* Prefer the CPU that shares cache resources with the previous CPU */
+		if (cass_cmp(cpus_share_resources(a->cpu, prev_cpu),
+			     cpus_share_resources(b->cpu, prev_cpu)))
 			goto done;
 	} else {
 		/*
