@@ -270,7 +270,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		curr->cap_orig = arch_scale_cpu_capacity(cpu);
 
 		/* Get the _current_, throttled maximum capacity of this CPU */
-		curr->cap_max = curr->cap_orig - hw_load_avg(rq);
+		curr->cap_max = max(get_actual_cpu_capacity(cpu), 1UL);
 
 		/* If both CPUs are overloaded, compare their relative overload. */
 		if (curr->cap_max < uc_min && best != curr &&
