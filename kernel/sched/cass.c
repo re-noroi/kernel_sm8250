@@ -283,7 +283,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		 * only running task.
 		 */
 		curr->cpu = cpu;
-		sync_idle = sync && cpu == this_cpu && rq->nr_running == 1;
+		sync_idle = sync && cpu == this_cpu &&
+			    rq->nr_running - cfs_h_nr_delayed(rq) == 1;
 		truly_idle = !sync_idle && available_idle_cpu(cpu);
 		if (sync_idle || truly_idle || choose_sched_idle_rq(rq, p)) {
 			is_idle = true;
@@ -393,6 +394,12 @@ static int cass_select_task_rq(struct task_struct *p, int prev_cpu,
 		sync_entity_load_avg(&p->se);
 
 	sync = (wake_flags & WF_SYNC) && !(current->flags & PF_EXITING);
+
+	/* RT preempts a fair waker before it can complete a handoff. */
+	if (sync && rt)
+		sync = !dl_task(current) &&
+		       should_honor_rt_sync(this_rq(), p, true);
+
 	return cass_best_cpu(p, prev_cpu, sync, rt);
 }
 
