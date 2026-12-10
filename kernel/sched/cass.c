@@ -209,13 +209,13 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 		}
 	}
 
-	/* Prefer the CPU with higher capacity */
-	if (cass_cmp(a->cap, b->cap))
-		goto done;
-
 	/* Prefer the CPU with lower idle exit latency */
 	if (a->exit_lat != b->exit_lat)
 		return a->exit_lat < b->exit_lat;
+
+	/* Prefer the CPU with higher capacity */
+	if (cass_cmp(a->cap, b->cap))
+		goto done;
 
 	/* Prefer an unpinned CPU when load and effective capacity tie. */
 	if (cass_cmp(b->rt_pinned, a->rt_pinned))
@@ -401,11 +401,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		curr->fits = fits_capacity(p_util, curr->cpu) ||
 			     (uc_max < SCHED_CAPACITY_SCALE && uc_max <= curr->cap_orig);
 
-		/*
-		 * If no CPU has migration headroom, blocked PELT must not
-		 * make an idle CPU look busier than an active peer.
-		 */
-		if (!curr->fits && truly_idle)
+		/* Ignore blocked load on an idle CPU if the task does not fit. */
+		if (truly_idle && !curr->fits)
 			curr->util = max(p_util, uc_min);
 
 		/*
