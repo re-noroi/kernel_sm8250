@@ -414,7 +414,8 @@ static int cass_select_task_rq(struct task_struct *p, int prev_cpu,
 	if (!rt && !(wake_flags & WF_FORK))
 		sync_entity_load_avg(&p->se);
 
-	sync = (wake_flags & WF_SYNC) && !(current->flags & PF_EXITING);
+	sync = (wake_flags & WF_SYNC) && in_task() &&
+	       !(current->flags & PF_EXITING);
 
 	/* RT preempts a fair waker before it can complete a handoff. */
 	if (sync && rt)
