@@ -36,6 +36,8 @@ struct cass_cpu_cand {
 	unsigned long util;
 	unsigned int nr_running;
 	bool fits;
+	bool rt_blocked;
+	bool rt_pinned;
 };
 
 static __always_inline
@@ -108,6 +110,28 @@ bool cass_task_latency_sensitive(struct task_struct *p)
 #else
 	return false;
 #endif
+}
+
+static __always_inline
+bool cass_rt_group_throttled(struct task_struct *p, int cpu)
+{
+#ifdef CONFIG_RT_GROUP_SCHED
+	struct task_group *tg;
+
+	/* PI-boosted tasks temporarily unthrottle their RT group hierarchy. */
+	if (p->prio != p->normal_prio)
+		return false;
+
+	tg = rt_group_sched_enabled() ? task_group(p) : &root_task_group;
+	for (; tg; tg = tg->parent) {
+		struct rt_rq *rt_rq = tg->rt_rq ? tg->rt_rq[cpu] : NULL;
+
+		if (rt_rq && READ_ONCE(rt_rq->rt_throttled) &&
+		    !READ_ONCE(rt_rq->rt_nr_boosted))
+			return true;
+	}
+#endif
+	return false;
 }
 
 /*
@@ -191,6 +215,10 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 
 	/* Prefer the CPU with lower idle exit latency */
 	if (cass_cmp(b->exit_lat, a->exit_lat))
+		goto done;
+
+	/* Prefer an unpinned CPU when load and effective capacity tie. */
+	if (cass_cmp(b->rt_pinned, a->rt_pinned))
 		goto done;
 
 	if (cass_eq(a->cpu, prev_cpu))
@@ -285,7 +313,57 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		struct cass_cpu_cand *curr = &cands[cidx];
 		struct cpuidle_state *idle_state;
 		struct rq *rq = cpu_rq(cpu);
-		bool is_idle = false, truly_idle = false, sync_idle;
+		bool is_idle, truly_idle, sync_idle;
+
+		/* The prime CPU cannot displace an eligible idle CPU. */
+		curr->cpu = cpu;
+		if (has_idle && cass_prime_cpu(curr))
+			break;
+
+		/*
+		 * Check if this CPU is idle or only has SCHED_IDLE tasks. For
+		 * sync wakes, treat the current CPU as idle if @current is the
+		 * only running task.
+		 */
+		sync_idle = sync && cpu == this_cpu &&
+			    rq->nr_running - cfs_h_nr_delayed(rq) == 1;
+		truly_idle = !sync_idle && available_idle_cpu(cpu);
+		is_idle = sync_idle || truly_idle || choose_sched_idle_rq(rq, p);
+
+		/* Avoid remote RT and capacity reads for discarded busy CPUs. */
+		if (has_idle && !is_idle)
+			continue;
+
+		curr->rt_blocked = false;
+		curr->rt_pinned = false;
+		if (rt) {
+			struct task_struct *rq_curr = rcu_dereference_raw(rq->curr);
+			bool rt_handoff = sync_idle && rq_curr == current &&
+					  rt_task(rq_curr);
+
+			if ((rq_curr && rt_task(rq_curr) && !rt_handoff &&
+			     rq_curr->prio <= p->prio) ||
+			    READ_ONCE(rq->dl.dl_nr_running) ||
+			    (!rt_handoff && READ_ONCE(rq->rt.rt_nr_running) &&
+			     READ_ONCE(rq->rt.highest_prio.curr) <= p->prio) ||
+			    cass_rt_group_throttled(p, cpu)) {
+				curr->rt_blocked = true;
+				if (sync_idle)
+					is_idle = false;
+			} else if (rq_curr && rt_task(rq_curr) && !rt_handoff) {
+				curr->rt_pinned = rq_curr->nr_cpus_allowed < 2;
+			}
+
+			/*
+			 * A CPU that can dispatch the wakee always wins over
+			 * a blocked CPU, regardless of load or capacity.
+			 */
+			if (best != curr && curr->rt_blocked != best->rt_blocked) {
+				if (curr->rt_blocked)
+					continue;
+				best = curr;
+			}
+		}
 
 		/* Track instantaneous runqueue depth to detect burst wakes */
 		curr->nr_running = READ_ONCE(rq->nr_running);
@@ -296,23 +374,12 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		/* Get the _current_, throttled maximum capacity of this CPU */
 		curr->cap_max = max(get_actual_cpu_capacity(cpu), 1UL);
 
-		/* If both CPUs are overloaded, compare their relative overload. */
+		/* Both candidates now have the same dispatch status. */
 		if (curr->cap_max < uc_min && best != curr &&
 		    best->eff_util <= best->cap_max)
 			continue;
 
-		/*
-		 * Check if this CPU is idle or only has SCHED_IDLE tasks. For
-		 * sync wakes, treat the current CPU as idle if @current is the
-		 * only running task.
-		 */
-		curr->cpu = cpu;
-		sync_idle = sync && cpu == this_cpu &&
-			    rq->nr_running - cfs_h_nr_delayed(rq) == 1;
-		truly_idle = !sync_idle && available_idle_cpu(cpu);
-		if (sync_idle || truly_idle || choose_sched_idle_rq(rq, p)) {
-			is_idle = true;
-
+		if (is_idle) {
 			/* Nonzero exit latency indicates this CPU is idle */
 			curr->exit_lat = 1;
 
@@ -321,10 +388,6 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 			if (idle_state)
 				curr->exit_lat += idle_state->exit_latency;
 		} else {
-			/* Skip non-idle CPUs if there's an idle candidate */
-			if (has_idle)
-				continue;
-
 			/* Zero exit latency indicates this CPU isn't idle */
 			curr->exit_lat = 0;
 		}
@@ -351,6 +414,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		 * order cannot reintroduce a CPU that needs a higher P-state.
 		 */
 		if (is_idle && curr->fits && curr->eff_util <= curr->cap_max &&
+		    !curr->rt_blocked && !curr->rt_pinned &&
 		    !cass_prime_cpu(curr) &&
 		    (latency_sensitive ||
 		     uc_min <= arch_scale_min_freq_capacity(cpu))) {
