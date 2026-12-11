@@ -15,6 +15,7 @@
 #include <linux/kernel.h>
 #include <linux/types.h>
 #include <linux/slab.h>
+#include <linux/bitmap.h>
 #include <linux/bpf.h>
 #include <linux/bpf-cgroup.h>
 #include <linux/btf.h>
@@ -4399,6 +4400,10 @@ static int check_atomic(struct bpf_verifier_env *env, int insn_idx, struct bpf_i
 		 */
 		load_reg = -1;
 	}
+
+	/* The offset is aligned, but a global caller chooses the memory base. */
+	if (base_type(cur_regs(env)[insn->dst_reg].type) == PTR_TO_MEM)
+		env->insn_aux_data[insn_idx].maybe_misaligned = true;
 
 	/* Check whether we can read the memory, with second call for fetch
 	 * case to simulate the register fill.
@@ -11766,6 +11771,9 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 		goto out_undo_insn;
 
 	for (i = 0; i < env->subprog_cnt; i++) {
+		struct bpf_prog_runtime *runtime;
+		u32 atomic_idx = 0;
+
 		subprog_start = subprog_end;
 		subprog_end = env->subprog_info[i + 1].start;
 
@@ -11796,12 +11804,28 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 		func[i]->aux->nr_linfo = prog->aux->nr_linfo;
 		func[i]->aux->jited_linfo = prog->aux->jited_linfo;
 		func[i]->aux->linfo_idx = env->subprog_info[i].linfo_idx;
+		runtime = bpf_prog_runtime(func[i]->aux);
 		num_exentries = 0;
 		insn = func[i]->insnsi;
 		for (j = 0; j < func[i]->len; j++, insn++) {
 			if (BPF_CLASS(insn->code) == BPF_LDX &&
 			    BPF_MODE(insn->code) == BPF_PROBE_MEM)
 				num_exentries++;
+			if (!IS_ENABLED(CONFIG_ARM64) ||
+			    BPF_CLASS(insn->code) != BPF_STX ||
+			    BPF_MODE(insn->code) != BPF_ATOMIC)
+				continue;
+			/* Blinding shifts indices but preserves atomic order. */
+			if (env->insn_aux_data[subprog_start + j].maybe_misaligned) {
+				if (!runtime->atomic_faults) {
+					runtime->atomic_faults = bitmap_zalloc(len, GFP_KERNEL);
+					if (!runtime->atomic_faults)
+						goto out_free;
+				}
+				__set_bit(atomic_idx, runtime->atomic_faults);
+				num_exentries++;
+			}
+			atomic_idx++;
 		}
 		func[i]->aux->num_exentries = num_exentries;
 		func[i] = bpf_int_jit_compile(func[i]);
@@ -11847,6 +11871,8 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 	for (i = 0; i < env->subprog_cnt; i++) {
 		old_bpf_func = func[i]->bpf_func;
 		tmp = bpf_int_jit_compile(func[i]);
+		bitmap_free(bpf_prog_runtime(func[i]->aux)->atomic_faults);
+		bpf_prog_runtime(func[i]->aux)->atomic_faults = NULL;
 		if (tmp != func[i] || func[i]->bpf_func != old_bpf_func) {
 			verbose(env, "JIT doesn't support bpf-to-bpf calls\n");
 			err = -ENOTSUPP;
@@ -11895,8 +11921,10 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 	return 0;
 out_free:
 	for (i = 0; i < env->subprog_cnt; i++)
-		if (func[i])
+		if (func[i]) {
+			bitmap_free(bpf_prog_runtime(func[i]->aux)->atomic_faults);
 			bpf_jit_free(func[i]);
+		}
 	kfree(func);
 out_undo_insn:
 	/* cleanup main prog to be interpreted */

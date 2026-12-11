@@ -83,6 +83,8 @@ struct jit_ctx {
 	int epilogue_offset;
 	int *offset;
 	int exentry_idx;
+	int ldxr_idx;
+	u32 atomic_idx;
 	__le32 *image;
 	u32 stack_size;
 	int fpb_offset;
@@ -412,6 +414,8 @@ static void build_epilogue(struct jit_ctx *ctx)
 	emit(A64_RET(A64_LR), ctx);
 }
 
+/* Both the instruction and the exception table are word aligned. */
+#define BPF_FIXUP_ATOMIC	BIT(0)
 #define BPF_FIXUP_OFFSET_MASK	GENMASK(26, 0)
 #define BPF_FIXUP_REG_MASK	GENMASK(31, 27)
 
@@ -421,12 +425,17 @@ int arm64_bpf_fixup_exception(const struct exception_table_entry *ex,
 	off_t offset = FIELD_GET(BPF_FIXUP_OFFSET_MASK, ex->fixup);
 	int dst_reg = FIELD_GET(BPF_FIXUP_REG_MASK, ex->fixup);
 
-	regs->regs[dst_reg] = 0;
+	if (ex->fixup & BPF_FIXUP_ATOMIC) {
+		offset &= ~BPF_FIXUP_ATOMIC;
+		pr_warn_ratelimited("Misaligned or invalid atomic access\n");
+	}
+	if (dst_reg != A64_ZR)
+		regs->regs[dst_reg] = 0;
 	regs->pc = (unsigned long)&ex->fixup - offset;
 	return 1;
 }
 
-/* For accesses to BTF pointers, add an entry to the exception table */
+/* Resume after the whole BPF instruction, including any LL/SC retry loop. */
 static int add_exception_handler(const struct bpf_insn *insn,
 				 struct jit_ctx *ctx,
 				 int dst_reg)
@@ -439,7 +448,8 @@ static int add_exception_handler(const struct bpf_insn *insn,
 		/* First pass */
 		return 0;
 
-	if (BPF_MODE(insn->code) != BPF_PROBE_MEM)
+	if (BPF_MODE(insn->code) != BPF_PROBE_MEM &&
+	    BPF_MODE(insn->code) != BPF_ATOMIC)
 		return 0;
 
 	if (!ctx->prog->aux->extable ||
@@ -447,7 +457,11 @@ static int add_exception_handler(const struct bpf_insn *insn,
 		return -EINVAL;
 
 	ex = &ctx->prog->aux->extable[ctx->exentry_idx];
-	pc = (unsigned long)&ctx->image[ctx->idx - 1];
+	if (BPF_MODE(insn->code) == BPF_ATOMIC &&
+	    !cpus_have_cap(ARM64_HAS_LSE_ATOMICS))
+		pc = (unsigned long)&ctx->image[ctx->ldxr_idx];
+	else
+		pc = (unsigned long)&ctx->image[ctx->idx - 1];
 
 	offset = pc - (long)&ex->insn;
 	if (WARN_ON_ONCE(offset >= 0 || offset < INT_MIN))
@@ -462,13 +476,15 @@ static int add_exception_handler(const struct bpf_insn *insn,
 	 * modifying the upper bits because the table is already sorted, and
 	 * isn't part of the main exception table.
 	 */
-	offset = (long)&ex->fixup - (pc + AARCH64_INSN_SIZE);
+	offset = (long)&ex->fixup - (long)&ctx->image[ctx->idx];
 	if (!FIELD_FIT(BPF_FIXUP_OFFSET_MASK, offset))
 		return -ERANGE;
 
 	ex->fixup = FIELD_PREP(BPF_FIXUP_OFFSET_MASK, offset) |
 		    FIELD_PREP(BPF_FIXUP_REG_MASK, dst_reg);
 
+	if (BPF_MODE(insn->code) == BPF_ATOMIC)
+		ex->fixup |= BPF_FIXUP_ATOMIC;
 	ctx->exentry_idx++;
 	return 0;
 }
@@ -570,6 +586,7 @@ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 	if (imm == BPF_ADD || imm == BPF_AND ||
 	    imm == BPF_OR || imm == BPF_XOR) {
 		/* lock *(u32/u64 *)(dst_reg + off) <op>= src_reg */
+		ctx->ldxr_idx = ctx->idx;
 		emit(A64_LDXR(isdw, tmp2, reg), ctx);
 		if (imm == BPF_ADD)
 			emit(A64_ADD(isdw, tmp2, tmp2, src), ctx);
@@ -591,6 +608,7 @@ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 		const u8 ax = bpf2a64[BPF_REG_AX];
 
 		emit(A64_MOV(isdw, ax, src), ctx);
+		ctx->ldxr_idx = ctx->idx;
 		emit(A64_LDXR(isdw, src, reg), ctx);
 		if (imm == (BPF_ADD | BPF_FETCH))
 			emit(A64_ADD(isdw, tmp2, src, ax), ctx);
@@ -608,6 +626,7 @@ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 	} else if (imm == BPF_XCHG) {
 		/* src_reg = atomic_xchg(dst_reg + off, src_reg); */
 		emit(A64_MOV(isdw, tmp2, src), ctx);
+		ctx->ldxr_idx = ctx->idx;
 		emit(A64_LDXR(isdw, src, reg), ctx);
 		emit(A64_STLXR(isdw, tmp2, reg, tmp3), ctx);
 		jmp_offset = -2;
@@ -619,6 +638,7 @@ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 		const u8 r0 = bpf2a64[BPF_REG_0];
 
 		emit(A64_MOV(isdw, tmp2, r0), ctx);
+		ctx->ldxr_idx = ctx->idx;
 		emit(A64_LDXR(isdw, r0, reg), ctx);
 		emit(A64_EOR(isdw, tmp3, r0, tmp2), ctx);
 		jmp_offset = 4;
@@ -1150,6 +1170,19 @@ emit_cond_jmp:
 			ret = emit_ll_sc_atomic(insn, ctx);
 		if (ret)
 			return ret;
+		if (bpf_prog_runtime(ctx->prog->aux)->atomic_faults) {
+			unsigned long *faults = bpf_prog_runtime(ctx->prog->aux)->atomic_faults;
+			u32 idx = ctx->atomic_idx++;
+			int load_reg = A64_ZR;
+
+			if (!test_bit(idx, faults))
+				break;
+			if (imm == BPF_CMPXCHG)
+				load_reg = bpf2a64[BPF_REG_0];
+			else if (imm & BPF_FETCH)
+				load_reg = src;
+			return add_exception_handler(insn, ctx, load_reg);
+		}
 		break;
 
 	default:
@@ -1396,6 +1429,7 @@ struct bpf_prog *bpf_int_jit_compile(struct bpf_prog *prog)
 skip_init_ctx:
 	ctx.idx = 0;
 	ctx.exentry_idx = 0;
+	ctx.atomic_idx = 0;
 
 	build_prologue(&ctx, was_classic);
 
