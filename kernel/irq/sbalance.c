@@ -113,6 +113,13 @@ static int bal_irq_move_node_cmp(void *priv, struct list_head *lhs_p, struct lis
 	return rhs->delta_nr - lhs->delta_nr;
 }
 
+static bool irq_is_movable(struct irq_desc *desc)
+{
+	return __irq_can_set_affinity(desc) &&
+	       !irqd_affinity_is_managed(&desc->irq_data) &&
+	       !irqd_is_setaffinity_pending(&desc->irq_data);
+}
+
 static bool update_irq_data(struct bal_irq *bi)
 {
 	struct irq_desc *desc = bi->desc;
@@ -128,7 +135,7 @@ static bool update_irq_data(struct bal_irq *bi)
 		return false;
 	}
 	nr = READ_ONCE(*per_cpu_ptr(desc->kstat_irqs, cpu));
-	movable = __irq_can_set_affinity(desc);
+	movable = irq_is_movable(desc);
 	if (movable)
 		cpumask_copy(&bi->affinity, desc->irq_common_data.affinity);
 	raw_spin_unlock_irq(&desc->lock);
@@ -161,7 +168,7 @@ static int move_irq_to_cpu(struct bal_irq *bi, int cpu)
 
 	/* Revalidate the sampled route and the requested affinity separately. */
 	raw_spin_lock_irq(&desc->lock);
-	if (__irq_can_set_affinity(desc) &&
+	if (irq_is_movable(desc) &&
 	    READ_ONCE(desc->last_cpu) == prev_cpu &&
 	    cpumask_equal(&bi->affinity, desc->irq_common_data.affinity) &&
 	    !cpumask_equal(&bi->affinity, cpumask_of(cpu)))
