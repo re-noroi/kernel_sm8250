@@ -201,7 +201,7 @@ static unsigned long limits_mitigation_notify(struct limits_dcvs_hw *hw)
 	if (capacity > max_capacity)
 		capacity = max_capacity;
 
-	arch_set_thermal_pressure(&hw->core_map, max_capacity - capacity);
+	arch_update_hw_pressure(&hw->core_map, lmh_max_limit);
 	
 	pr_debug("CPU:%d capacity:%lu max_capacity:%lu lmh_limit:%lu cluster_fmax:%lu\n",
 			cpumask_first(&hw->core_map), capacity, max_capacity,
