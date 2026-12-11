@@ -1638,7 +1638,6 @@ static inline const char *_kgsl_context_comm(struct kgsl_context *context)
 		_kgsl_context_comm((_c)->context), \
 		pid_nr((_c)->context->proc_priv->pid), ##args)
 
-
 void adreno_fault_skipcmd_detached(struct adreno_device *adreno_dev,
 				 struct adreno_context *drawctxt,
 				 struct kgsl_drawobj *drawobj)
