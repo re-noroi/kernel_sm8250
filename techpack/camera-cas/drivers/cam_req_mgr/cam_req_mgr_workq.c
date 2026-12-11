@@ -6,19 +6,11 @@
 #include "cam_req_mgr_workq.h"
 #include "cam_debug_util.h"
 
-#define WORKQ_ACQUIRE_LOCK(workq, flags) {\
-	if ((workq)->in_irq) \
-		spin_lock_irqsave(&(workq)->lock_bh, (flags)); \
-	else \
-		spin_lock_bh(&(workq)->lock_bh); \
-}
+#define WORKQ_ACQUIRE_LOCK(workq, flags) \
+	spin_lock_irqsave(&(workq)->lock_bh, (flags));
 
-#define WORKQ_RELEASE_LOCK(workq, flags) {\
-	if ((workq)->in_irq) \
-		spin_unlock_irqrestore(&(workq)->lock_bh, (flags)); \
-	else	\
-		spin_unlock_bh(&(workq)->lock_bh); \
-}
+#define WORKQ_RELEASE_LOCK(workq, flags) \
+	spin_unlock_irqrestore(&(workq)->lock_bh, (flags));
 
 struct crm_workq_task *cam_req_mgr_workq_get_task(
 	struct cam_req_mgr_core_workq *workq)
@@ -171,8 +163,7 @@ end:
 }
 
 int cam_req_mgr_workq_create(char *name, int32_t num_tasks,
-	struct cam_req_mgr_core_workq **workq, enum crm_workq_context in_irq,
-	int flags)
+	struct cam_req_mgr_core_workq **workq, int flags)
 {
 	int32_t i, wq_flags = 0, max_active_tasks = 0;
 	struct crm_workq_task  *task;
@@ -213,7 +204,6 @@ int cam_req_mgr_workq_create(char *name, int32_t num_tasks,
 		for (i = CRM_TASK_PRIORITY_0; i < CRM_TASK_PRIORITY_MAX; i++)
 			INIT_LIST_HEAD(&crm_workq->task.process_head[i]);
 		INIT_LIST_HEAD(&crm_workq->task.empty_head);
-		crm_workq->in_irq = in_irq;
 		crm_workq->task.num_task = num_tasks;
 		crm_workq->task.pool = kcalloc(crm_workq->task.num_task,
 				sizeof(struct crm_workq_task), GFP_KERNEL);
