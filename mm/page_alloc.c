@@ -6422,8 +6422,16 @@ static int zone_highsize(struct zone *zone, int batch, int high_fraction)
 	/*
 	 * Ensure high is at least batch*4. The multiple is based on the
 	 * historical relationship between high and batch.
+	 *
+	 * Also cap high at batch*128: PCP lists in this tree only store
+	 * order-0 pages, so an uncapped fraction-based high (e.g. ~30k
+	 * pages per CPU on an 8 GB / 8-CPU zone) would let auto-tuning
+	 * hoard close to a gigabyte in per-CPU lists and starve buddy
+	 * coalescing for high-order allocations. batch*128 is still at
+	 * least 2x the largest scaled batch
+	 * (batch << CONFIG_PCP_BATCH_SCALE_MAX).
 	 */
-	high = max(high, batch << 2);
+	high = clamp(high, batch << 2, batch << 7);
 
 	return high;
 #else
