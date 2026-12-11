@@ -180,11 +180,17 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 	if (cass_cmp(b->eff_util > b->cap_max, a->eff_util > a->cap_max))
 		goto done;
 
-	/* Prefer the CPU that's less overloaded if they're both overloaded */
-	if (b->eff_util > b->cap_max && a->eff_util > a->cap_max &&
-	    cass_cmp(b->eff_util * SCHED_CAPACITY_SCALE / b->cap_max,
-		     a->eff_util * SCHED_CAPACITY_SCALE / a->cap_max))
-		goto done;
+	/* Both CPUs have the same overload status at this point. */
+	if (a->eff_util > a->cap_max) {
+		/* Scaling by at least one preserves distinct integer loads. */
+		if (a->cap_max == b->cap_max && a->cap_max <= SCHED_CAPACITY_SCALE) {
+			if (a->eff_util != b->eff_util)
+				return a->eff_util < b->eff_util;
+		} else if (cass_cmp(b->eff_util * SCHED_CAPACITY_SCALE / b->cap_max,
+				    a->eff_util * SCHED_CAPACITY_SCALE / a->cap_max)) {
+			goto done;
+		}
+	}
 
 	/* Prefer the CPU that fits the task */
 	if (cass_cmp(a->fits, b->fits))
