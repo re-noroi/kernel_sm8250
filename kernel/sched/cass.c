@@ -174,8 +174,8 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 	if (cass_cmp(a->fits, b->fits))
 		goto done;
 
-	/* Prefer the CPU that isn't the single fastest one in the system */
-	if (cass_cmp(cass_prime_cpu(b), cass_prime_cpu(a)))
+	/* Avoid the prime CPU only when both CPUs fit the task. */
+	if (a->fits && cass_cmp(cass_prime_cpu(b), cass_prime_cpu(a)))
 		goto done;
 
 	/*
