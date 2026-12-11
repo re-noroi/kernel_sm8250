@@ -15,6 +15,7 @@
 #include <linux/of_device.h>
 #include <linux/rtnetlink.h>
 #include <linux/kthread.h>
+#include <linux/delay.h>
 #include <linux/mhi.h>
 
 #define MHI_NETDEV_DRIVER_NAME "mhi_netdev"
@@ -446,6 +447,15 @@ static int mhi_netdev_alloc_thread(void *data)
 			list_splice_init(&head, mhi_netdev->bg_pool);
 			mhi_netdev->bg_pool_size += buffers;
 			spin_unlock_bh(&mhi_netdev->bg_lock);
+
+			/*
+			 * A completely failed batch means the allocator is
+			 * in trouble (e.g. order-3 fragmentation after a
+			 * resume).  Back off instead of hammering the
+			 * reclaim slowpath in a tight loop.
+			 */
+			if (!buffers)
+				msleep(100);
 		}
 
 		/* replenish the ring */
@@ -772,6 +782,10 @@ static void mhi_netdev_push_skb(struct mhi_netdev *mhi_netdev,
 
 	skb = alloc_skb(0, GFP_ATOMIC);
 	if (!skb) {
+		struct mhi_netbuf *netbuf = (struct mhi_netbuf *)mhi_buf;
+
+		if (netbuf->recycle)
+			list_del(&mhi_buf->node);
 		__free_pages(mhi_buf->page, mhi_netdev->order);
 		return;
 	}
@@ -796,14 +810,15 @@ static void mhi_netdev_xfer_dl_cb(struct mhi_device *mhi_dev,
 	struct mhi_net_chain *chain = mhi_netdev->chain;
 
 	netbuf->unmap(dev, mhi_buf->dma_addr, mhi_buf->len, DMA_FROM_DEVICE);
-	if (likely(netbuf->recycle))
-		list_add_tail(&mhi_buf->node, mhi_netdev->recycle_pool);
 
 	/* modem is down, drop the buffer */
 	if (mhi_result->transaction_status == -ENOTCONN) {
 		__free_pages(mhi_buf->page, mhi_netdev->order);
 		return;
 	}
+
+	if (likely(netbuf->recycle))
+		list_add_tail(&mhi_buf->node, mhi_netdev->recycle_pool);
 
 	ndev->stats.rx_packets++;
 	ndev->stats.rx_bytes += mhi_result->bytes_xferd;
@@ -831,6 +846,8 @@ static void mhi_netdev_xfer_dl_cb(struct mhi_device *mhi_dev,
 
 		chain->tail = skb;
 	} else {
+		if (netbuf->recycle)
+			list_del(&mhi_buf->node);
 		__free_pages(mhi_buf->page, mhi_netdev->order);
 	}
 }
