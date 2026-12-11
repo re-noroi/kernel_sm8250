@@ -195,7 +195,7 @@ static async_cookie_t __async_schedule(async_func_t func, void *data, struct asy
 	spin_unlock_irqrestore(&async_lock, flags);
 
 	/* schedule for execution */
-	queue_work_node(node, async_wq, &entry->work);
+	queue_work(async_wq, &entry->work);
 
 	return newcookie;
 }
