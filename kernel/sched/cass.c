@@ -40,6 +40,19 @@ struct cass_cpu_cand {
 	bool rt_pinned;
 };
 
+/* Match scale_rt_capacity() while keeping a nonzero divisor. */
+static __always_inline unsigned long
+cass_remaining_capacity(unsigned long cap, unsigned long used, unsigned long irq)
+{
+	if (unlikely(used >= cap || irq >= cap))
+		return 1;
+
+	if (!used || !irq)
+		return cap - used - irq;
+
+	return max(scale_irq_capacity(cap - used, irq, cap), 1UL);
+}
+
 static __always_inline
 void cass_cpu_util(struct cass_cpu_cand *c, int p_cpu, unsigned long p_avg,
 		   unsigned long p_est, bool sub_curr, bool cfs_idle,
@@ -48,7 +61,7 @@ void cass_cpu_util(struct cass_cpu_cand *c, int p_cpu, unsigned long p_avg,
 	struct rq *rq = cpu_rq(c->cpu);
 	struct cfs_rq *cfs_rq = &rq->cfs;
 	unsigned long avg, est = 0, eff_cfs;
-	unsigned long irq, hard_util;
+	unsigned long irq, used;
 
 	/*
 	 * Only task_cpu(p) still includes the wakee's PELT contribution.
@@ -79,7 +92,7 @@ void cass_cpu_util(struct cass_cpu_cand *c, int p_cpu, unsigned long p_avg,
 
 	/* Get the utilization of everything other than CFS tasks */
 	irq = cpu_util_irq(rq);
-	hard_util = cpu_util_rt(rq) + cpu_util_dl(rq) + irq;
+	used = cpu_util_rt(rq) + cpu_util_dl(rq);
 
 	/*
 	 * Account for lost capacity due to time spent in RT/DL tasks and IRQs.
@@ -87,12 +100,15 @@ void cass_cpu_util(struct cass_cpu_cand *c, int p_cpu, unsigned long p_avg,
 	 * order to produce consistently balanced task placement results between
 	 * CFS and RT tasks when CASS selects a CPU for them.
 	 */
-	c->cap = c->cap_max - min(hard_util, c->cap_max - 1);
+	c->cap = cass_remaining_capacity(c->cap_max, used, irq);
 
-	/* Get the current capacity with thermal pressure excluded */
-	c->cap_no_therm = c->cap_orig - min(hard_util, c->cap_orig - 1);
+	/* Reuse the result unless thermal or frequency pressure differs. */
+	c->cap_no_therm = c->cap;
+	if (c->cap_max != c->cap_orig)
+		c->cap_no_therm = cass_remaining_capacity(c->cap_orig, used, irq);
 
-	c->eff_util = max3(eff_cfs + hard_util, uc_min, irq + cpu_bw_dl(rq));
+	/* Preserve unclipped demand when comparing overloaded CPUs. */
+	c->eff_util = max3(eff_cfs + used + irq, uc_min, irq + cpu_bw_dl(rq));
 	c->util = max(c->util, uc_min);
 }
 
