@@ -475,13 +475,11 @@ static int cass_select_task_rq(struct task_struct *p, int prev_cpu,
 	if (!rt && !(wake_flags & WF_FORK))
 		sync_entity_load_avg(&p->se);
 
-	sync = (wake_flags & WF_SYNC) && in_task() &&
-	       !(current->flags & PF_EXITING);
-
-	/* RT preempts a fair waker before it can complete a handoff. */
-	if (sync && rt)
-		sync = !dl_task(current) &&
-		       should_honor_rt_sync(this_rq(), p, true);
+	sync = wake_flags & WF_SYNC;
+	if (rt)
+		sync = should_honor_rt_sync(this_rq(), p, sync);
+	else if (sync)
+		sync = valid_sync_waker(this_rq());
 
 	return cass_best_cpu(p, prev_cpu, sync, rt);
 }
