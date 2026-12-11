@@ -452,8 +452,8 @@ static void __vma_link_file(struct vm_area_struct *vma,
 	if (vma->vm_flags & VM_DENYWRITE)
 		atomic_dec(&file_inode(vma->vm_file)->i_writecount);
 
-	if (vma->vm_flags & VM_SHARED)
-		atomic_inc(&mapping->i_mmap_writable);
+	if (vma_is_shared_maywrite(vma))
+		mapping_allow_writable(mapping);
 
 	flush_dcache_mmap_lock(mapping);
 	vma_interval_tree_insert(vma, &mapping->i_mmap);
