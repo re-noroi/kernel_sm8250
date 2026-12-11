@@ -191,7 +191,7 @@ static void qcom_lmh_dcvs_notify(struct cpufreq_qcom *c)
 	 * If the h/w throttled frequency is at or above what cpufreq has
 	 * requested, throttle has cleared. Stop polling and switch back to
 	 * the interrupt mechanism. Pin thermal_pressure to max_freq so that
-	 * arch_update_thermal_pressure removes any residual pressure.
+	 * arch_update_hw_pressure removes any residual pressure.
 	 */
 	if (throttled_freq >= requested_freq) {
 		thermal_pressure = policy->cpuinfo.max_freq;
