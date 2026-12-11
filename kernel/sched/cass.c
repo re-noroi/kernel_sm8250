@@ -274,8 +274,7 @@ done:
 
 static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt)
 {
-	/* Initialize @best such that @best always has a valid CPU at the end */
-	struct cass_cpu_cand cands[2], *best = cands;
+	struct cass_cpu_cand cands[2], *best = NULL;
 	int this_cpu = raw_smp_processor_id();
 	unsigned int nr_cands = 1;
 	int p_cpu = rt ? -1 : task_cpu(p);
@@ -318,11 +317,6 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	 * an RCU read lock, an RCU read lock isn't needed because we're not
 	 * preemptible and RCU-sched is unified with normal RCU. Therefore,
 	 * non-preemptible contexts are implicitly RCU-safe.
-	 *
-	 * Note: @curr->cpu must be initialized before this loop ends. This is
-	 * necessary to ensure @best->cpu contains a valid CPU upon returning;
-	 * otherwise, if only one CPU is allowed and it is skipped before
-	 * @curr->cpu is set, then @best->cpu will be garbage.
 	 */
 	for_each_cpu_and(cpu, &p->cpus_allowed, cpu_active_mask) {
 		/* Use the free candidate slot for @curr */
@@ -374,10 +368,10 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 			 * A CPU that can dispatch the wakee always wins over
 			 * a blocked CPU, regardless of load or capacity.
 			 */
-			if (best != curr && curr->rt_blocked != best->rt_blocked) {
+			if (best && curr->rt_blocked != best->rt_blocked) {
 				if (curr->rt_blocked)
 					continue;
-				best = curr;
+				best = NULL;
 			}
 		}
 
@@ -391,7 +385,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		curr->cap_max = max(get_actual_cpu_capacity(cpu), 1UL);
 
 		/* Both candidates now have the same dispatch status. */
-		if (curr->cap_max < uc_min && best != curr &&
+		if (curr->cap_max < uc_min && best &&
 		    best->eff_util <= best->cap_max)
 			continue;
 
@@ -432,7 +426,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		    (latency_sensitive ||
 		     uc_min <= arch_scale_min_freq_capacity(cpu))) {
 			if (!has_idle)
-				best = curr;
+				best = NULL;
 			has_idle = true;
 		} else if (has_idle) {
 			continue;
@@ -454,20 +448,15 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		curr->util =
 			curr->util * SCHED_CAPACITY_SCALE / curr->cap_no_therm;
 
-		/*
-		 * Check if this CPU is better than the best CPU found so far.
-		 * If @best == @curr then there's no need to compare them, but
-		 * cidx still needs to be changed to the other candidate slot.
-		 */
-		if (best == curr ||
-		    cass_cpu_better(curr, best, this_cpu, prev_cpu,
-				    prev_llc_id, sync, &nr_cands)) {
+		if (!best || cass_cpu_better(curr, best, this_cpu, prev_cpu,
+					    prev_llc_id, sync, &nr_cands)) {
 			best = curr;
 			cidx ^= 1;
 		}
 	}
 
-	return best->cpu;
+	/* Hotplug may leave no active CPU in the affinity mask. */
+	return best ? best->cpu : cpumask_first(&p->cpus_allowed);
 }
 
 static int cass_select_task_rq(struct task_struct *p, int prev_cpu,
@@ -478,14 +467,6 @@ static int cass_select_task_rq(struct task_struct *p, int prev_cpu,
 	/* Don't balance on exec since we don't know what @p will look like */
 	if (wake_flags & WF_EXEC)
 		return prev_cpu;
-
-	/*
-	 * If there aren't any valid CPUs which are active, then just return the
-	 * first valid CPU since it's possible for certain types of tasks to run
-	 * on inactive CPUs.
-	 */
-	if (unlikely(!cpumask_intersects(&p->cpus_allowed, cpu_active_mask)))
-		return cpumask_first(&p->cpus_allowed);
 
 	/* cass_best_cpu() needs the CFS task's utilization, so sync it up */
 	if (!rt && !(wake_flags & WF_FORK))
