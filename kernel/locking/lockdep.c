@@ -3551,6 +3551,10 @@ static int __lock_acquire(struct lockdep_map *lock, unsigned int subclass,
 	hlock->holdtime_stamp = lockstat_clock();
 #endif
 	hlock->pin_count = pin_count;
+
+	if (check_wait_context(curr, hlock))
+		return 0;
+
 	if (!ip_caller)
 		hlock->acquire_ip_caller = lockdep_walk_stack(ip);
 	else
