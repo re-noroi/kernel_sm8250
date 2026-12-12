@@ -30,6 +30,8 @@
 #include <linux/freezer.h>
 #include <linux/irq.h>
 #include <linux/list_sort.h>
+#include <linux/math64.h>
+#include <linux/sched/cputime.h>
 #include "../sched/sched.h"
 #include "internals.h"
 
@@ -62,7 +64,7 @@ struct bal_irq {
 struct bal_domain {
 	struct list_head movable_irqs;
 	unsigned long old_total;
-	unsigned int intrs;
+	u64 intrs;
 	int cpu;
 };
 
@@ -110,7 +112,7 @@ static int bal_irq_move_node_cmp(void *priv, struct list_head *lhs_p, struct lis
 	const struct bal_irq *lhs = list_entry(lhs_p, typeof(*lhs), move_node);
 	const struct bal_irq *rhs = list_entry(rhs_p, typeof(*rhs), move_node);
 
-	return rhs->delta_nr - lhs->delta_nr;
+	return lhs->delta_nr < rhs->delta_nr;
 }
 
 static bool irq_is_movable(struct irq_desc *desc)
@@ -189,17 +191,17 @@ static int move_irq_to_cpu(struct bal_irq *bi, int cpu)
 	return ret;
 }
 
-static unsigned int scale_intrs(unsigned int intrs, int cpu)
+static u64 scale_intrs(u64 intrs, int cpu)
 {
 	/* Scale the number of interrupts to this CPU's current capacity */
-	return intrs * SCHED_CAPACITY_SCALE / per_cpu(cpu_cap, cpu);
+	return div_u64(intrs * SCHED_CAPACITY_SCALE, per_cpu(cpu_cap, cpu));
 }
 
 /* Returns true if IRQ balancing should stop */
-static bool find_min_bd(const cpumask_t *mask, unsigned int max_intrs,
+static bool find_min_bd(const cpumask_t *mask, u64 max_intrs,
 			struct bal_domain **min_bd)
 {
-	unsigned int intrs, min_intrs = UINT_MAX;
+	u64 intrs, min_intrs = U64_MAX;
 	struct bal_domain *bd;
 	int cpu;
 
@@ -223,7 +225,7 @@ static bool find_min_bd(const cpumask_t *mask, unsigned int max_intrs,
 	}
 
 	/* No CPUs available to move IRQs onto */
-	if (min_intrs == UINT_MAX)
+	if (min_intrs == U64_MAX)
 		return true;
 
 	/* Don't balance if IRQs are already balanced evenly enough */
@@ -234,7 +236,7 @@ static void balance_irqs(void)
 {
 	static cpumask_t cpus;
 	struct bal_domain *bd, *max_bd, *min_bd;
-	unsigned int intrs, max_intrs;
+	u64 intrs, max_intrs;
 	bool moved_irq = false;
 	struct bal_irq *bi;
 	int cpu;
@@ -333,7 +335,7 @@ try_next_heaviest:
 		 * measured using different counters.
 		 */
 		min_bd->intrs += bi->delta_nr;
-		max_bd->intrs -= min(bi->delta_nr, max_bd->intrs);
+		max_bd->intrs -= min_t(u64, bi->delta_nr, max_bd->intrs);
 		max_intrs = scale_intrs(max_bd->intrs, max_bd->cpu);
 
 		/* Recheck for the least-heavy CPU since it may have changed */
