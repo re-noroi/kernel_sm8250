@@ -33,29 +33,9 @@
 */
 /* note : lz4hc is not an independent module, it requires lz4.h/lz4.c for proper compilation */
 
-/* *************************************
-*  Tuning Parameter
-***************************************/
-
-/*===    Dependency    ===*/
+#include <linux/slab.h>
 #define LZ4_HC_STATIC_LINKING_ONLY
 #include "lz4hc.h"
-
-/*! HEAPMODE :
- *  Select how stateless HC compression functions like `LZ4_compress_HC()`
- *  allocate memory for their workspace:
- *  in stack (0:fastest), or in heap (1:default, requires malloc()).
- *  Since workspace is rather large, heap mode is recommended.
- *  Stack mode is the default when memory allocation is disabled
- *  (LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION, see lz4.c).
-**/
-#ifndef LZ4HC_HEAPMODE
-#if defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION)
-#define LZ4HC_HEAPMODE 0
-#else
-#define LZ4HC_HEAPMODE 1
-#endif
-#endif
 
 /*===   Shared lz4.c code   ===*/
 #ifndef LZ4_SRC_INCLUDED
@@ -2648,53 +2628,34 @@ static int LZ4HC_compress_optimal(LZ4HC_CCtx_internal *ctx,
 				  const dictCtx_directive dict,
 				  const HCfavor_e favorDecSpeed)
 {
+	LZ4HC_optimal_t *opt;
+	int result;
+
 	LZ4_STATIC_ASSERT(LZ4_STREAMHC_EXTSIZE ==
 			  sizeof(LZ4_streamHC_t) +
 				  sizeof(LZ4HC_optimal_t) *
 					  (LZ4_OPT_NUM + TRAILING_LITERALS));
-	if (ctx->hasWorkspace) { /* extended state : the buffer follows it */
-		LZ4HC_optimal_t *const opt =
-			(LZ4HC_optimal_t *)(void *)((BYTE *)ctx +
-						    sizeof(LZ4_streamHC_t));
-		return LZ4HC_compress_optimal_internal(
-			ctx, source, dst, srcSizePtr, dstCapacity, nbSearches,
-			nbSearchesSeq, targetLength, limit, dict, favorDecSpeed,
-			opt);
+	if (ctx->hasWorkspace) {
+		opt = (LZ4HC_optimal_t *)((BYTE *)ctx + sizeof(LZ4_streamHC_t));
+	} else {
+		/*
+		 * Callers may not sleep. Keep the same search budget if
+		 * the optimal parser's scratch buffer is unavailable.
+		 */
+		opt = kmalloc_array(LZ4_OPT_NUM + TRAILING_LITERALS,
+				    sizeof(*opt), GFP_NOWAIT);
+		if (!opt)
+			return LZ4HC_compress_hashChain(ctx, source, dst, srcSizePtr,
+							dstCapacity, nbSearches,
+							limit, dict);
 	}
-#ifdef __KERNEL__
-	/*
-	 * A base workspace has no room for the optimal parser's scratch
-	 * area. Use the hash-chain parser instead of the kernel stack.
-	 */
-	return LZ4HC_compress_hashChain(ctx, source, dst, srcSizePtr, dstCapacity,
-		LZ4HC_getCLevelParams(LZ4HC_CLEVEL_OPT_MIN - 1).nbSearches,
-		limit, dict);
-#else
-	{ /* plain state */
-#if defined(LZ4HC_HEAPMODE) && LZ4HC_HEAPMODE == 1
-		LZ4HC_optimal_t *const opt = (LZ4HC_optimal_t *)ALLOC(
-			sizeof(LZ4HC_optimal_t) *
-			(LZ4_OPT_NUM + TRAILING_LITERALS));
-		int result;
-		if (opt == NULL)
-			return 0;
-		result = LZ4HC_compress_optimal_internal(
-			ctx, source, dst, srcSizePtr, dstCapacity, nbSearches,
-			nbSearchesSeq, targetLength, limit, dict, favorDecSpeed,
-			opt);
-		FREEMEM(opt);
-		return result;
-#else
-		LZ4HC_optimal_t
-			opt[LZ4_OPT_NUM +
-			    TRAILING_LITERALS]; /* ~64 KB, which can be a bit large for some stacks... */
-		return LZ4HC_compress_optimal_internal(
-			ctx, source, dst, srcSizePtr, dstCapacity, nbSearches,
-			nbSearchesSeq, targetLength, limit, dict, favorDecSpeed,
-			opt);
-#endif
-	}
-#endif
+
+	result = LZ4HC_compress_optimal_internal(
+		ctx, source, dst, srcSizePtr, dstCapacity, nbSearches,
+		nbSearchesSeq, targetLength, limit, dict, favorDecSpeed, opt);
+	if (!ctx->hasWorkspace)
+		kfree(opt);
+	return result;
 }
 
 /***************************************************

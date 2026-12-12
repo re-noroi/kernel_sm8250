@@ -127,13 +127,11 @@ extern "C" {
  *  - LZ4_FREESTANDING is a compile-time switch.
  *  - It requires the following macros to be defined:
  *    LZ4_memcpy, LZ4_memmove, LZ4_memset.
- *  - It only enables LZ4/HC functions which don't use heap.
+ *  - It disables the stream creation and destruction APIs.
  *    All LZ4F_* functions are not supported.
  *  - See tests/compat/freestanding.c to check its basic setup.
  */
 #if defined(LZ4_FREESTANDING) && (LZ4_FREESTANDING == 1)
-#define LZ4_HEAPMODE 0
-#define LZ4HC_HEAPMODE 0
 #define LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION 1
 #if !defined(LZ4_memcpy)
 #error "LZ4_FREESTANDING requires macro 'LZ4_memcpy'."
@@ -315,7 +313,8 @@ LZ4LIB_API int LZ4_compress_fast_extState(void *state, const char *src,
  *        See https://github.com/lz4/lz4/issues/859 for details
  */
 LZ4LIB_API int LZ4_compress_destSize(const char *src, char *dst,
-				     int *srcSizePtr, int targetDstSize);
+				     int *srcSizePtr, int targetDstSize,
+				     void *wrkmem);
 
 /*! LZ4_decompress_safe_partial() :
  *  Decompress an LZ4 compressed block, of size 'srcSize' at position 'src',
