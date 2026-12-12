@@ -306,7 +306,8 @@ static inline int pm_qos_set_value_for_cpus(struct pm_qos_request *new_req,
 		new_req_cpus = new_req->cpus_affine;
 	}
 
-	if (new_action != PM_QOS_REMOVE_REQ) {
+	/* A CPU losing this request may need a less restrictive limit. */
+	if (new_action != PM_QOS_REMOVE_REQ && !new_cpus) {
 		bool changed = false;
 
 		for_each_cpu(cpu, to_cpumask(&new_req_cpus)) {
