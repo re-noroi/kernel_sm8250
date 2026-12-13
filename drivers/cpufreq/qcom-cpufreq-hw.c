@@ -81,7 +81,7 @@ struct cpufreq_qcom {
 	unsigned long xo_rate;
 	unsigned long cpu_hw_rate;
 	unsigned long dcvsh_freq_limit;
-	unsigned long last_lmh_freq;
+	unsigned int max_freq;
 	struct delayed_work freq_poll_work;
 	struct mutex dcvsh_lock;
 	struct device_attribute freq_limit_attr;
@@ -150,12 +150,11 @@ static ssize_t dcvsh_freq_limit_show(struct device *dev,
 static void qcom_lmh_dcvs_notify(struct cpufreq_qcom *c)
 {
 	int cpu = cpumask_first(&c->related_cpus);
-	struct cpufreq_policy *policy = cpufreq_cpu_get_raw(cpu);
 	struct device *dev = get_cpu_device(cpu);
 	unsigned long freq_hz, requested_freq, throttled_freq, thermal_pressure;
 	struct dev_pm_opp *opp;
 
-	if (!dev || !policy)
+	if (!dev)
 		return;
 
 	/*
@@ -187,14 +186,9 @@ static void qcom_lmh_dcvs_notify(struct cpufreq_qcom *c)
 	if (c->cancel_throttle)
 		goto out;
 
-	/*
-	 * If the h/w throttled frequency is at or above what cpufreq has
-	 * requested, throttle has cleared. Stop polling and switch back to
-	 * the interrupt mechanism. Pin thermal_pressure to max_freq so that
-	 * arch_update_hw_pressure removes any residual pressure.
-	 */
+	/* Release only the LMh vote when hardware meets the request. */
 	if (throttled_freq >= requested_freq) {
-		thermal_pressure = policy->cpuinfo.max_freq;
+		thermal_pressure = c->max_freq;
 		enable_irq(c->dcvsh_irq);
 		trace_dcvsh_throttle(cpu, 0);
 	} else {
@@ -209,15 +203,14 @@ static void qcom_lmh_dcvs_notify(struct cpufreq_qcom *c)
 	 * Only re-send the cpufreq thermal source when the LMh-reported cap
 	 * actually changes.
 	 */
-	if (c->last_lmh_freq != thermal_pressure) {
-		c->last_lmh_freq = thermal_pressure;
+	if (READ_ONCE(c->dcvsh_freq_limit) != thermal_pressure) {
+		WRITE_ONCE(c->dcvsh_freq_limit, thermal_pressure);
 		fie_cpufreq_pressure(cpu,
-				     thermal_pressure >= policy->cpuinfo.max_freq ?
+				     thermal_pressure >= c->max_freq ?
 				     UINT_MAX : thermal_pressure);
 	}
 
 	trace_dcvsh_freq(cpu, requested_freq, throttled_freq, thermal_pressure);
-	c->dcvsh_freq_limit = thermal_pressure;
 
 out:
 	mutex_unlock(&c->dcvsh_lock);
@@ -345,19 +338,17 @@ qcom_cpufreq_hw_target_index(struct cpufreq_policy *policy,
 static unsigned int qcom_cpufreq_hw_get(unsigned int cpu)
 {
 	struct cpufreq_qcom *c;
-	struct cpufreq_policy *policy;
 	unsigned int index;
 
-	policy = cpufreq_cpu_get_raw(cpu);
-	if (!policy)
+	c = qcom_freq_domain_map[cpu];
+	if (!c)
 		return 0;
 
-	c = policy->driver_data;
-
+	/* The domain and LUT remain valid when this CPU is offline. */
 	index = readl_relaxed(c->reg_bases[REG_PERF_STATE]);
 	index = min(index, c->lut_max_entries - 1);
 
-	return policy->freq_table[index].frequency;
+	return c->table[index].frequency;
 }
 
 static unsigned int
@@ -417,6 +408,7 @@ static int qcom_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
 		    policy->freq_table[i].frequency > max_freq)
 			max_freq = policy->freq_table[i].frequency;
 	}
+	c->max_freq = max_freq;
 	fie_init_cpu_domain(policy->cpus, max_freq);
 
 	policy->driver_data = c;
@@ -533,7 +525,6 @@ static int qcom_cpufreq_hw_cpu_online(struct cpufreq_policy *policy)
 	if (irqd_irq_disabled(irq_get_irq_data(c->dcvsh_irq)))
 		enable_irq(c->dcvsh_irq);
 
-	c->last_lmh_freq = ULONG_MAX;
 
 	return 0;
 }
@@ -562,7 +553,6 @@ static int qcom_cpufreq_hw_cpu_offline(struct cpufreq_policy *policy)
 		disable_irq(c->dcvsh_irq);
 
 	fie_cpufreq_pressure(cpumask_first(&c->related_cpus), UINT_MAX);
-	c->last_lmh_freq = ULONG_MAX;
 	trace_dcvsh_throttle(cpumask_first(&c->related_cpus), 0);
 
 	return 0;
