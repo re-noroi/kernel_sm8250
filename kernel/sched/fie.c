@@ -503,15 +503,24 @@ EXPORT_SYMBOL_GPL(fie_cpufreq_pressure);
 void fie_rate_set(int cpu, unsigned int freq)
 {
 	struct throt_data *t = per_cpu(domain_throt_data, cpu);
+	unsigned long flags;
 
 	if (!t)
 		return;
 
-	raw_spin_lock(&t->rate_lock);
-	if (!t->rate.set_time)
+	raw_spin_lock_irqsave(&t->rate_lock, flags);
+	if (!freq)
+		t->rate.set_time = 0;
+	else if (!t->rate.set_time)
 		t->rate.set_time = arch_counter_get_cntpct();
 	t->rate.freq = freq;
-	raw_spin_unlock(&t->rate_lock);
+	raw_spin_unlock_irqrestore(&t->rate_lock, flags);
+
+	if (!freq) {
+		raw_spin_lock_irqsave(&t->throt_lock, flags);
+		update_thermal_pressure(t, CPU_HW_THROTTLE, UINT_MAX);
+		raw_spin_unlock_irqrestore(&t->throt_lock, flags);
+	}
 }
 EXPORT_SYMBOL_GPL(fie_rate_set);
 
