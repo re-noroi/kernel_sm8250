@@ -141,6 +141,10 @@ struct throt_data {
 	u64 last_htd_cntpct;
 	u64 last_htd_end;
 	struct fie_rate_info rate;
+	u64 ramp_start;
+	unsigned int ramp_rate;
+	unsigned int prev_ramp_rate;
+	unsigned int min_rate[];
 };
 
 static DEFINE_PER_CPU_READ_MOSTLY(struct throt_data *, domain_throt_data);
@@ -178,7 +182,8 @@ void fie_init_cpu_domain(const struct cpumask *cpus, unsigned int max_freq)
 	 * same throttle data if CPUFreq registers the hardware again.
 	 */
 	if (!t) {
-		t = kzalloc(sizeof(*t), GFP_KERNEL | __GFP_NOFAIL);
+		t = kzalloc(struct_size(t, min_rate, nr_cpu_ids),
+			    GFP_KERNEL | __GFP_NOFAIL);
 		memset32(t->cap, UINT_MAX, ARRAY_SIZE(t->cap));
 		raw_spin_lock_init(&t->throt_lock);
 		raw_spin_lock_init(&t->idle_cpu_lock);
@@ -484,6 +489,41 @@ void fie_cpufreq_pressure(int cpu, unsigned int cap)
 }
 EXPORT_SYMBOL_GPL(fie_cpufreq_pressure);
 
+/* Called with rate_lock held. Only actual rate changes start a ramp. */
+static void fie_update_rate(struct throt_data *t, unsigned int freq)
+{
+	u64 now = arch_counter_get_cntpct();
+	int cpu;
+
+	/*
+	 * Keep the lowest requests in this ramp interval and the previous
+	 * one. A tick may split a series of overlapping transitions.
+	 */
+	if (now - t->ramp_start >= cpu_ramp_up_lat_cntpct) {
+		if (now - t->rate.last_change < cpu_ramp_up_lat_cntpct)
+			t->prev_ramp_rate = t->ramp_rate;
+		else
+			t->prev_ramp_rate = t->rate.freq;
+		t->ramp_start = now;
+		t->ramp_rate = freq;
+	} else {
+		t->ramp_rate = min(t->ramp_rate, freq);
+	}
+
+	/* Each sibling closes its measurement window on its own tick. */
+	if (freq < t->rate.freq) {
+		for_each_cpu(cpu, &t->cpus)
+			t->min_rate[cpu] = min(t->min_rate[cpu], freq);
+	}
+	t->rate.freq = freq;
+	WRITE_ONCE(t->rate.last_change, now);
+	/* Overlapping requests share the first unlatched deadline. */
+	if (!freq)
+		t->rate.set_time = 0;
+	else if (!t->rate.set_time)
+		t->rate.set_time = now;
+}
+
 void fie_rate_set(int cpu, unsigned int freq)
 {
 	struct throt_data *t = per_cpu(domain_throt_data, cpu);
@@ -493,11 +533,8 @@ void fie_rate_set(int cpu, unsigned int freq)
 		return;
 
 	raw_spin_lock_irqsave(&t->rate_lock, flags);
-	if (!freq)
-		t->rate.set_time = 0;
-	else if (!t->rate.set_time)
-		t->rate.set_time = arch_counter_get_cntpct();
-	t->rate.freq = freq;
+	if (freq != t->rate.freq)
+		fie_update_rate(t, freq);
 	raw_spin_unlock_irqrestore(&t->rate_lock, flags);
 
 	if (!freq) {
@@ -508,21 +545,31 @@ void fie_rate_set(int cpu, unsigned int freq)
 }
 EXPORT_SYMBOL_GPL(fie_rate_set);
 
-static void fie_rate_info(int cpu, struct fie_rate_info *r)
+static unsigned int fie_rate_info(struct throt_data *t, struct fie_rate_info *r,
+				  int cpu, const struct htd_data *htd)
 {
-	struct throt_data *t = per_cpu(domain_throt_data, cpu);
+	unsigned int floor;
+	u64 ramp_end;
 
 	raw_spin_lock(&t->rate_lock);
 	*r = t->rate;
+	ramp_end = r->last_change + cpu_ramp_up_lat_cntpct;
+	floor = r->freq;
+	if (htd->start < ramp_end)
+		floor = min(floor, t->min_rate[cpu]);
+
+	/* A request still in flight can contribute to the next tick. */
+	t->min_rate[cpu] = htd->end < ramp_end ?
+			   min(t->prev_ramp_rate, t->ramp_rate) : r->freq;
 	raw_spin_unlock(&t->rate_lock);
+	return floor;
 }
 
-static void fie_rate_latched(int cpu, const struct fie_rate_info *cookie)
+static void fie_rate_latched(struct throt_data *t, const struct fie_rate_info *cookie)
 {
-	struct throt_data *t = per_cpu(domain_throt_data, cpu);
-
 	raw_spin_lock(&t->rate_lock);
 	if (t->rate.set_time == cookie->set_time &&
+	    t->rate.last_change == cookie->last_change &&
 	    t->rate.freq == cookie->freq)
 		t->rate.set_time = 0;
 	raw_spin_unlock(&t->rate_lock);
@@ -554,6 +601,7 @@ static void update_cpu_hw_throttle(void)
 	struct htd_data *htd = &pmu->htd;
 	struct fie_rate_info rate_info;
 	u64 freq, max_freq, ramp_ticks = 0;
+	unsigned int floor;
 
 	if (!t || !cpu_active(cpu) || !pmu->cur_ptr[0] || pmu->idle)
 		goto reset_stats;
@@ -592,7 +640,9 @@ static void update_cpu_hw_throttle(void)
 	 * performance, since the scheduler would be otherwise unaware that a
 	 * CPU domain is throttled.
 	 */
-	fie_rate_info(cpu, &rate_info);
+	floor = fie_rate_info(t, &rate_info, cpu, htd);
+	if (!rate_info.freq || htd->end < rate_info.last_change)
+		goto no_sample;
 
 	/*
 	 * Assume the raw measured frequency is the same as the set frequency
@@ -610,11 +660,15 @@ static void update_cpu_hw_throttle(void)
 		 * cpu_ramp_up_lat_cntpct timer ticks to latch before telling
 		 * the scheduler that this CPU domain is throttled.
 		 */
-		if (htd->start < rate_info.set_time + cpu_ramp_up_lat_cntpct)
+		if (htd->start < rate_info.set_time + cpu_ramp_up_lat_cntpct &&
+		    (floor == rate_info.freq || htd->start >= rate_info.set_time))
+			goto no_sample;
+		/* A mixed sample can only prove a deficit below every vote. */
+		if (cpu_freqs_similar(freq, floor))
 			goto no_sample;
 	} else {
 		/* Reject sample windows older than the last rate switch */
-		if (ramp_ticks || htd->start < rate_info.set_time)
+		if (ramp_ticks || htd->start < rate_info.last_change)
 			goto no_sample;
 
 		/*
@@ -622,7 +676,7 @@ static void update_cpu_hw_throttle(void)
 		 * the measured frequency is either at or above the target.
 		 */
 		if (rate_info.set_time)
-			fie_rate_latched(cpu, &rate_info);
+			fie_rate_latched(t, &rate_info);
 
 		/* Indicate there's no hardware throttle detected */
 		freq = UINT_MAX;
@@ -633,13 +687,13 @@ static void update_cpu_hw_throttle(void)
 	 * there's a newer frequency measurement from another CPU in the domain.
 	 */
 	raw_spin_lock(&t->throt_lock);
-	if (htd->start > t->last_htd_cntpct) {
+	if (htd->start > t->last_htd_cntpct &&
+	    READ_ONCE(t->rate.last_change) == rate_info.last_change) {
 		t->last_htd_cntpct = htd->start;
 		t->last_htd_end = htd->end;
 		update_thermal_pressure(t, CPU_HW_THROTTLE, freq);
 	}
 	raw_spin_unlock(&t->throt_lock);
-
 	goto reset_stats;
 
 no_sample:
@@ -677,6 +731,9 @@ static void set_cpu_hw_throttle_idle(int cpu, bool idle)
 		}
 	} else {
 		t->idle_cpus--;
+		raw_spin_lock(&t->rate_lock);
+		t->min_rate[cpu] = t->rate.freq;
+		raw_spin_unlock(&t->rate_lock);
 	}
 	raw_spin_unlock(&t->idle_cpu_lock);
 }
@@ -923,7 +980,16 @@ void fie_idle_enter(void)
 
 void fie_idle_exit(void)
 {
+	unsigned long flags;
+
+	/*
+	 * Qualcomm LPM can return with IRQs enabled. Keep the whole hook,
+	 * including the fie_ready check, serialized with the scheduler tick
+	 * and the synchronous IPI in fie_reboot().
+	 */
+	local_irq_save(flags);
 	fie_cpu_idle(raw_smp_processor_id(), false);
+	local_irq_restore(flags);
 }
 
 static void fie_tick(void)

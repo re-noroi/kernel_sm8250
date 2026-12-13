@@ -13,6 +13,7 @@ struct rq;
 
 struct fie_rate_info {
 	u64 set_time;
+	u64 last_change;
 	unsigned int freq;
 };
 
