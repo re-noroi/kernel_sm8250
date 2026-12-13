@@ -67,6 +67,12 @@ struct devfreq_msm_adreno_tz_data {
 	bool ctxt_aware_enable;
 };
 
+/* Accumulated microseconds since the last gpu_load read, under devfreq->lock. */
+struct adreno_load {
+	u64 total;
+	u64 busy;
+};
+
 struct msm_adreno_extended_profile {
 	struct devfreq_msm_adreno_tz_data *private_data;
 	struct devfreq *bus_devfreq;
@@ -75,6 +81,7 @@ struct msm_adreno_extended_profile {
 	struct work_struct partner_stop_event_ws;
 	struct work_struct partner_suspend_event_ws;
 	struct work_struct partner_resume_event_ws;
+	struct adreno_load load;
 	struct devfreq_dev_profile profile;
 };
 

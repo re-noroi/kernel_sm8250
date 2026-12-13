@@ -52,7 +52,6 @@ static DEFINE_SPINLOCK(tz_lock);
 
 static atomic_long_t suspend_time;
 static atomic_long_t suspend_start;
-static atomic_long_t acc_total, acc_relative_busy;
 
 static struct msm_adreno_extended_profile *partner_gpu_profile;
 static void do_partner_start_event(struct work_struct *work);
@@ -80,24 +79,28 @@ static s64 suspend_time_ms(void)
 	return time_diff;
 }
 
+static struct msm_adreno_extended_profile *to_gpu_profile(struct devfreq *devfreq)
+{
+	return container_of(devfreq->profile, struct msm_adreno_extended_profile,
+			    profile);
+}
+
 static ssize_t gpu_load_show(struct device *dev,
 		struct device_attribute *attr,
 		char *buf)
 {
-	unsigned long sysfs_busy_perc = 0;
-	/*
-	 * Average out the samples taken since last read
-	 * This will keep the average value in sync with
-	 * with the client sampling duration.
-	 */
-	if (atomic_long_read(&acc_total))
-		sysfs_busy_perc = (atomic_long_read(&acc_relative_busy) * 100) /
-				   atomic_long_read(&acc_total);
+	struct devfreq *devfreq = to_devfreq(dev);
+	struct adreno_load *load = &to_gpu_profile(devfreq)->load;
+	u64 total, busy;
 
-	/* Reset the parameters */
-	atomic_long_set(&acc_total, 0);
-	atomic_long_set(&acc_relative_busy, 0);
-	return snprintf(buf, PAGE_SIZE, "%lu\n", sysfs_busy_perc);
+	mutex_lock(&devfreq->lock);
+	total = load->total;
+	busy = load->busy;
+	load->total = 0;
+	load->busy = 0;
+	mutex_unlock(&devfreq->lock);
+
+	return sysfs_emit(buf, "%llu\n", total ? div64_u64(busy * 100, total) : 0);
 }
 
 /*
@@ -134,20 +137,14 @@ static const struct device_attribute *adreno_tz_attr_list[] = {
 };
 
 static void compute_work_load(struct devfreq_dev_status *stats,
-		struct devfreq_msm_adreno_tz_data *priv,
 		struct devfreq *devfreq)
 {
-	s64 busy;
+	struct adreno_load *load = &to_gpu_profile(devfreq)->load;
+	u64 busy = (u64)stats->busy_time * stats->current_frequency;
 
-	/*
-	 * Keep collecting the stats till the client
-	 * reads it. Average of all samples and reset
-	 * is done when the entry is read
-	 */
-	atomic_long_add(stats->total_time, &acc_total);
-	busy = stats->busy_time * stats->current_frequency;
 	do_div(busy, devfreq->profile->freq_table[0]);
-	atomic_long_add(busy, &acc_relative_busy);
+	load->total += stats->total_time;
+	load->busy += busy;
 }
 
 /* Trap into the TrustZone, and call funcs there. */
@@ -363,6 +360,9 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 	unsigned int scm_data[4];
 	int context_count = 0;
 
+	if (!priv)
+		return -EINVAL;
+
 	/* keeps stats.private_data == NULL   */
 	result = devfreq_update_stats(devfreq);
 	if (result) {
@@ -378,7 +378,7 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 		context_count =  *((int *)stats->private_data);
 
 	/* Update the GPU load statistics */
-	compute_work_load(stats, priv, devfreq);
+	compute_work_load(stats, devfreq);
 	/*
 	 * Do not waste CPU cycles running this algorithm if
 	 * the GPU just started, or if less than FLOOR time
@@ -466,29 +466,17 @@ static int tz_notify(struct notifier_block *nb, unsigned long type, void *devp)
 
 static int tz_start(struct devfreq *devfreq)
 {
-	struct devfreq_msm_adreno_tz_data *priv;
+	struct msm_adreno_extended_profile *gpu_profile = to_gpu_profile(devfreq);
+	struct devfreq_msm_adreno_tz_data *priv = gpu_profile->private_data;
 	unsigned int tz_pwrlevels[MSM_ADRENO_MAX_PWRLEVELS + 1];
 	int i, out, ret;
 	unsigned int version;
-	struct msm_adreno_extended_profile *gpu_profile;
 
 	if (partner_gpu_profile)
 		return -EEXIST;
 
-	gpu_profile = container_of(devfreq->profile,
-			struct msm_adreno_extended_profile,
-			profile);
-
-	/*
-	 * Assuming that we have only one instance of the adreno device
-	 * connected to this governor,
-	 * can safely restore the pointer to the governor private data
-	 * from the container of the device profile
-	 */
-	devfreq->data = gpu_profile->private_data;
 	partner_gpu_profile = gpu_profile;
 
-	priv = devfreq->data;
 	priv->nb.notifier_call = tz_notify;
 
 	out = 1;
@@ -511,8 +499,13 @@ static int tz_start(struct devfreq *devfreq)
 	INIT_WORK(&gpu_profile->partner_resume_event_ws,
 					do_partner_resume_event);
 
+	mutex_lock(&devfreq->lock);
+	devfreq->data = priv;
+	gpu_profile->load.total = 0;
+	gpu_profile->load.busy = 0;
 	ret = tz_init(priv, tz_pwrlevels, sizeof(tz_pwrlevels), &version,
-				sizeof(version));
+		      sizeof(version));
+	mutex_unlock(&devfreq->lock);
 	if (ret != 0 || version > MAX_TZ_VERSION) {
 		pr_err(TAG "tz_init failed\n");
 		partner_gpu_profile = NULL;
@@ -537,8 +530,9 @@ static int tz_stop(struct devfreq *devfreq)
 
 	flush_workqueue(workqueue);
 
-	/* leaving the governor and cleaning the pointer to private data */
+	mutex_lock(&devfreq->lock);
 	devfreq->data = NULL;
+	mutex_unlock(&devfreq->lock);
 	partner_gpu_profile = NULL;
 	return 0;
 }
@@ -557,12 +551,8 @@ static int tz_suspend(struct devfreq *devfreq)
 
 static int tz_handler(struct devfreq *devfreq, unsigned int event, void *data)
 {
+	struct msm_adreno_extended_profile *gpu_profile = to_gpu_profile(devfreq);
 	int result;
-
-	struct msm_adreno_extended_profile *gpu_profile = container_of(
-					(devfreq->profile),
-					struct msm_adreno_extended_profile,
-					profile);
 
 	switch (event) {
 	case DEVFREQ_GOV_START:
