@@ -152,6 +152,14 @@ static u32 generate_hint(struct devfreq_msm_adreno_tz_data *priv, int level,
 	return 0;
 }
 
+static void gpubw_reset_sample(struct devfreq_msm_adreno_tz_data *priv)
+{
+	priv->bus.total_time = 0;
+	priv->bus.gpu_time = 0;
+	priv->bus.ram_time = 0;
+	priv->bus.ram_wait = 0;
+}
+
 static int devfreq_gpubw_get_target(struct devfreq *df,
 		unsigned long *freq)
 {
@@ -212,10 +220,7 @@ static int devfreq_gpubw_get_target(struct devfreq *df,
 		bus_profile->percent_ab = (100 * norm_ab) / norm_ab_max;
 	}
 
-	priv->bus.total_time = 0;
-	priv->bus.gpu_time = 0;
-	priv->bus.ram_time = 0;
-	priv->bus.ram_wait = 0;
+	gpubw_reset_sample(priv);
 
 	return result;
 }
@@ -306,14 +311,8 @@ static int devfreq_gpubw_event_handler(struct devfreq *devfreq,
 		/* ret = update_devfreq(devfreq); */
 		break;
 	case DEVFREQ_GOV_SUSPEND:
-		{
-			struct devfreq_msm_adreno_tz_data *priv = devfreq->data;
-			if (priv) {
-				priv->bus.total_time = 0;
-				priv->bus.gpu_time = 0;
-				priv->bus.ram_time = 0;
-			}
-		}
+		if (devfreq->data)
+			gpubw_reset_sample(devfreq->data);
 		break;
 	default:
 		result = 0;
