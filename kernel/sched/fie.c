@@ -560,7 +560,7 @@ static void update_cpu_hw_throttle(void)
 	struct fie_rate_info rate_info;
 	u64 freq, max_freq, ns;
 
-	if (!t || !cpu_active(cpu) || !pmu->cur_ptr[0])
+	if (!t || !cpu_active(cpu) || !pmu->cur_ptr[0] || pmu->idle)
 		goto reset_stats;
 
 	/*
@@ -704,9 +704,14 @@ static void update_freq_scale(int cpu, struct rq *rq, bool local_cpu)
 	if (!READ_ONCE(pmu->cur_ptr[0]))
 		goto remote;
 
+	/* Timer ticks include WFI even when an IRQ updates the runqueue. */
+	if (local_cpu && pmu->idle && !cpu_supports_amu_const(cpu))
+		local_cpu = false;
+
 	if (local_cpu) {
 		pmu_update_stats(cpu, pmu, &cur, &prev);
-		add_htd_data(htd, &cur, &prev);
+		if (!pmu->idle)
+			add_htd_data(htd, &cur, &prev);
 	}
 
 	/*

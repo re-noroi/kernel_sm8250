@@ -8,6 +8,7 @@
 #include "sched.h"
 #include "pelt.h"
 
+#include <linux/fie.h>
 #include <trace/events/power.h>
 
 /* Linker adds these: start and end of __cpuidle functions */
@@ -91,10 +92,14 @@ void __cpuidle default_idle_call(void)
 	if (current_clr_polling_and_test()) {
 		local_irq_enable();
 	} else {
+		fie_idle_enter();
 		stop_critical_timings();
 		ct_idle_enter();
 		arch_cpu_idle();
+		raw_local_irq_disable();
 		ct_idle_exit();
+		fie_idle_exit();
+		raw_local_irq_enable();
 		start_critical_timings();
 	}
 }
