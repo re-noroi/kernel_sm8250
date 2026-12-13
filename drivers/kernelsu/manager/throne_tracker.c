@@ -2,6 +2,22 @@ static DEFINE_MUTEX(throne_tracker_mutex);
 
 uid_t ksu_manager_appid = KSU_INVALID_APPID;
 
+void ksu_set_manager_appid(uid_t appid)
+{
+	bool changed;
+
+	mutex_lock(&ksu_uid_policy_mutex);
+	changed = ksu_manager_appid != appid;
+	if (changed) {
+		WRITE_ONCE(ksu_manager_appid, appid);
+		ksu_uid_policy_changed();
+	}
+	mutex_unlock(&ksu_uid_policy_mutex);
+
+	if (changed)
+		ksu_uid_policy_notify();
+}
+
 #define DATA_PATH_LEN 384 // 384 is enough for /data/app/<package>/base.apk
 
 static char cached_manager_apk_path[DATA_PATH_LEN];

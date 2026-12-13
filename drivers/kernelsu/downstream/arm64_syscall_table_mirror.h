@@ -112,7 +112,10 @@ scan:
 	void *arr_addr[] = { (void *)insn_p };
 	uint32_t arr_insn[] = { new_insn };
 	
-	int res = aarch64_insn_patch_text(arr_addr, arr_insn, 1);
+	int res;
+	cpus_read_lock();
+	res = aarch64_insn_patch_text(arr_addr, arr_insn, 1);
+	cpus_read_unlock();
 	pr_info("%s: patched insn! ret: %d\n", __func__, res);
 	if (!res)
 		patched++;

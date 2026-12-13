@@ -515,6 +515,13 @@ bool ksu_is_safe_mode()
 	return true;
 }
 
+static unsigned int volumeup_pressed_count = 0;
+
+static bool is_volumeup_enough(unsigned int count)
+{
+	return count >= 3;
+}
+
 static void vol_detector_event(struct input_handle *handle, unsigned int type, unsigned int code, int value)
 {
 	static int vol_up_cnt = 0;
@@ -533,6 +540,7 @@ static void vol_detector_event(struct input_handle *handle, unsigned int type, u
 
 	if (code == KEY_VOLUMEUP) {
 		vol_up_cnt++;
+		volumeup_pressed_count++;
 		pr_info("KEY_VOLUMEUP press detected!\n");
 	}
 
@@ -683,6 +691,11 @@ static void ksu_stop_input_hook_runtime()
 	pr_info("stop input_hook\n");
 	
 	vol_detector_exit();
+}
+
+bool ksu_is_fastbootd_requested(void)
+{
+	return !ksu_boot_completed && is_volumeup_enough(volumeup_pressed_count);
 }
 
 void __init ksu_ksud_init()

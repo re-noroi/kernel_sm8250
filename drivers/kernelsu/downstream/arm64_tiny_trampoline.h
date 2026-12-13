@@ -15,6 +15,7 @@
 
 #include <linux/version.h>
 #include <linux/uaccess.h>
+#include <linux/cpu.h>
 #include <asm/insn.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 #include <asm/text-patching.h>
@@ -166,7 +167,10 @@ nodiscard static noinline uintptr_t create_landing_pad_kernel(uintptr_t target)
 	pr_info("%s: .inst 0x%08x to 0x%lx\n", __func__, arr_insn[2], (uintptr_t)arr_addr[2]);
 	pr_info("%s: .inst 0x%08x to 0x%lx\n", __func__, arr_insn[3], (uintptr_t)arr_addr[3]);
 #endif
-	int res = aarch64_insn_patch_text(arr_addr, arr_insn, 4);
+	int res;
+	cpus_read_lock();
+	res = aarch64_insn_patch_text(arr_addr, arr_insn, 4);
+	cpus_read_unlock();
 	if (res) {
 		pr_info("%s: err: %d\n", __func__, res);
 		return 0x0;
@@ -232,7 +236,10 @@ nodiscard static noinline uintptr_t create_landing_pad_local(uintptr_t target)
 	pr_info("%s: .inst 0x%08x to 0x%lx\n", __func__, arr_insn[2], (uintptr_t)arr_addr[2]);
 	pr_info("%s: .inst 0x%08x to 0x%lx\n", __func__, arr_insn[3], (uintptr_t)arr_addr[3]);
 #endif
-	int res = aarch64_insn_patch_text(arr_addr, arr_insn, 4);
+	int res;
+	cpus_read_lock();
+	res = aarch64_insn_patch_text(arr_addr, arr_insn, 4);
+	cpus_read_unlock();
 	if (res) {
 		pr_info("%s: err: %d\n", __func__, res);
 		return 0x0;

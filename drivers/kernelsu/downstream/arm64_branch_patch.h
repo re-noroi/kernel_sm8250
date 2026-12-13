@@ -16,6 +16,7 @@
 
 #include <linux/version.h>
 #include <linux/uaccess.h>
+#include <linux/cpu.h>
 #include <asm/insn.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 #include <asm/text-patching.h>
@@ -139,7 +140,10 @@ start_scan:
 	void *arr_addr[] = { (void*)curr_addr };
 	uint32_t arr_insn[] = { insn };
 
-	int res = aarch64_insn_patch_text(arr_addr, arr_insn, 1);
+	int res;
+	cpus_read_lock();
+	res = aarch64_insn_patch_text(arr_addr, arr_insn, 1);
+	cpus_read_unlock();
 	pr_info("%s: callsite: 0x%lx patch result: %d\n", __func__, curr_addr, res);
 	if (!res)
 		patched++;
