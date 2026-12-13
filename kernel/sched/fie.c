@@ -111,6 +111,7 @@ struct cpu_pmu {
 	struct pmu_stat *cur_ptr[2] __aligned(16);
 	struct pmu_stat cur[2];
 	bool idle;
+	bool baseline;
 	struct sfd_data {
 		raw_spinlock_t lock;
 		u64 cpu_cyc;
@@ -677,6 +678,37 @@ static void reset_sfd_data(struct sfd_data *sfd)
 	sfd->cpu_cyc = sfd->const_cyc = sfd->stale = 0;
 }
 
+static bool fie_sample(int cpu, struct cpu_pmu *pmu, struct pmu_stat *cur,
+		       struct pmu_stat *prev)
+{
+	struct sfd_data *sfd = &pmu->sfd;
+
+	pmu_update_stats(cpu, pmu, cur, prev);
+	if (unlikely(!pmu->baseline)) {
+		pmu->baseline = true;
+		return false;
+	}
+	if (likely(cur->cpu_cyc > prev->cpu_cyc &&
+		   cur->const_cyc > prev->const_cyc))
+		return true;
+
+	/* Two reads can fall within the same timer tick. */
+	if (cur->const_cyc == prev->const_cyc && cur->cpu_cyc >= prev->cpu_cyc &&
+	    cur->cntpct - prev->cntpct <= 1)
+		return true;
+
+	/* Both AMU counters may have remained stopped throughout WFI. */
+	if (pmu->idle && cur->cpu_cyc == prev->cpu_cyc &&
+	    cur->const_cyc == prev->const_cyc)
+		return false;
+
+	reset_htd_data(&pmu->htd);
+	raw_spin_lock(&sfd->lock);
+	reset_sfd_data(sfd);
+	raw_spin_unlock(&sfd->lock);
+	return false;
+}
+
 static void add_sfd_data(struct sfd_data *sfd, const struct pmu_stat *cur,
 			 const struct pmu_stat *prev)
 {
@@ -709,7 +741,8 @@ static void update_freq_scale(int cpu, struct rq *rq, bool local_cpu)
 		local_cpu = false;
 
 	if (local_cpu) {
-		pmu_update_stats(cpu, pmu, &cur, &prev);
+		if (!fie_sample(cpu, pmu, &cur, &prev))
+			goto remote;
 		if (!pmu->idle)
 			add_htd_data(htd, &cur, &prev);
 	}
@@ -834,11 +867,12 @@ static void fie_cpu_idle(int cpu, bool idle)
 	if (unlikely(!cpu_active(cpu) || !pmu->cur_ptr[0]))
 		return;
 
-	set_cpu_hw_throttle_idle(cpu, idle);
-
 	if (idle) {
+		set_cpu_hw_throttle_idle(cpu, true);
+
 		/* Update the current counters one last time before idling */
-		pmu_update_stats(cpu, pmu, &cur, &prev);
+		if (!fie_sample(cpu, pmu, &cur, &prev))
+			return;
 
 		/* Accumulate data for calculating the CPU's frequency */
 		raw_spin_lock(&sfd->lock);
@@ -855,8 +889,16 @@ static void fie_cpu_idle(int cpu, bool idle)
 		 * problem for AMU const cycles because it *does* stop
 		 * incrementing while the CPU is idle.
 		 */
-		if (!cpu_supports_amu_const(cpu))
+		if (!cpu_supports_amu_const(cpu)) {
 			pmu_update_stats(cpu, pmu, &cur, NULL);
+			pmu->baseline = true;
+		} else if (fie_sample(cpu, pmu, &cur, &prev)) {
+			/* Keep active AMU cycles, or rebase a reset counter. */
+			raw_spin_lock(&sfd->lock);
+			add_sfd_data(sfd, &cur, &prev);
+			raw_spin_unlock(&sfd->lock);
+		}
+		set_cpu_hw_throttle_idle(cpu, false);
 
 		/* Discard stale hardware throttle detection data */
 		reset_htd_data(htd);
@@ -904,6 +946,8 @@ static int fie_cpuhp_up(unsigned int cpu)
 		if (ret)
 			return 0;
 	}
+
+	pmu->baseline = false;
 
 	/* Initialize the pointers to the saved CPU stats */
 	pmu->cur_ptr[0] = &pmu->cur[0];
