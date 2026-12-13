@@ -238,8 +238,18 @@ static int create_perf_events(int cpu)
 	for (i = 0; i < PMU_EVT_MAX; i++) {
 		attr.config = pmu_evt_id[i];
 		cpev->pev[i] = create_pev(&attr, cpu);
-		if (WARN_ON(IS_ERR(cpev->pev[i])))
+		if (IS_ERR(cpev->pev[i]))
 			goto release_pevs;
+	}
+
+	/*
+	 * armv8pmu_get_event_idx() may use a programmable counter when
+	 * index zero is busy. fie_pmu_read() reads PMCCNTR_EL0 directly.
+	 */
+	if (READ_ONCE(cpev->pev[CPU_CYCLES]->state) != PERF_EVENT_STATE_ACTIVE ||
+	    READ_ONCE(cpev->pev[CPU_CYCLES]->hw.idx) != 0) {
+		release_perf_events(cpu);
+		return -EBUSY;
 	}
 
 	return 0;
@@ -550,7 +560,7 @@ static void update_cpu_hw_throttle(void)
 	struct fie_rate_info rate_info;
 	u64 freq, max_freq, ns;
 
-	if (!t)
+	if (!t || !cpu_active(cpu) || !pmu->cur_ptr[0])
 		goto reset_stats;
 
 	/*
@@ -691,6 +701,9 @@ static void update_freq_scale(int cpu, struct rq *rq, bool local_cpu)
 	struct htd_data *htd = &pmu->htd;
 	struct pmu_stat cur, prev;
 
+	if (!READ_ONCE(pmu->cur_ptr[0]))
+		goto remote;
+
 	if (local_cpu) {
 		pmu_update_stats(cpu, pmu, &cur, &prev);
 		add_htd_data(htd, &cur, &prev);
@@ -738,6 +751,7 @@ static void update_freq_scale(int cpu, struct rq *rq, bool local_cpu)
 	}
 	raw_spin_unlock(&sfd->lock);
 
+remote:
 	/*
 	 * Update the frequency scale data for the remote CPU when the updated
 	 * runqueue doesn't belong to this CPU. This recursion is bounded.
@@ -812,7 +826,7 @@ static void fie_cpu_idle(int cpu, bool idle)
 		return;
 
 	/* Don't race with CPU hotplug */
-	if (unlikely(!cpu_active(cpu)))
+	if (unlikely(!cpu_active(cpu) || !pmu->cur_ptr[0]))
 		return;
 
 	set_cpu_hw_throttle_idle(cpu, idle);
@@ -871,19 +885,19 @@ static int fie_cpuhp_up(unsigned int cpu)
 	bool has_amu;
 	int ret;
 
-	/* Detect AMU capabilities at runtime */
-#ifdef CONFIG_ARM64_AMU_EXTN
-	has_amu = this_cpu_has_cap(ARM64_HAS_AMU_EXTN);
-#else
-	has_amu = false;
-#endif
+	/* Do not take over scaling for a policy that failed to start. */
+	if (!cpufreq_cpu_get_raw(cpu) || !per_cpu(cpu_max_freq, cpu))
+		return 0;
+
+	has_amu = cpu_has_amu_feat(cpu) && read_sysreg_s(SYS_AMEVCNTR0_CORE_EL0);
 	per_cpu(cpu_has_amu, cpu) = has_amu;
-	per_cpu(cpu_has_amu_const, cpu) = has_amu;
+	per_cpu(cpu_has_amu_const, cpu) =
+		has_amu && read_sysreg_s(SYS_AMEVCNTR0_CONST_EL0);
 
 	if (!has_amu) {
 		ret = create_perf_events(cpu);
 		if (ret)
-			return ret;
+			return 0;
 	}
 
 	/* Initialize the pointers to the saved CPU stats */
@@ -903,6 +917,7 @@ static int fie_cpuhp_up(unsigned int cpu)
 	reset_sfd_data(sfd);
 	reset_htd_data(htd);
 
+	topology_clear_scale_freq_source(SCALE_FREQ_SOURCE_ARCH, cpumask_of(cpu));
 	topology_set_scale_freq_source(&fie_sfd, cpumask_of(cpu));
 
 	/* Account this CPU as active exactly once. */
@@ -915,6 +930,12 @@ static int fie_cpuhp_up(unsigned int cpu)
 
 static int fie_cpuhp_down(unsigned int cpu)
 {
+	struct cpu_pmu *pmu = &per_cpu(cpu_pmu_evs, cpu);
+
+	if (!pmu->cur_ptr[0])
+		return 0;
+
+	pmu->cur_ptr[0] = NULL;
 	topology_clear_scale_freq_source(SCALE_FREQ_SOURCE_ARCH,
 					 cpumask_of(cpu));
 	if (!per_cpu(cpu_has_amu, cpu))
@@ -965,24 +986,11 @@ static struct notifier_block fie_reboot_nb = {
 
 static int __init fie_init(void)
 {
-	/*
-	 * Delete the arch's scale_freq_data callback to get rid of the
-	 * duplicated work by the arch's callback, since we read the same
-	 * values. This also lets the frequency invariance engine work on cores
-	 * that lack the AMU const cycles counter, since we use a workaround for
-	 * such CPUs by using cpuidle callbacks to deduct time spent in WFE/WFI,
-	 * which is good enough despite not tracking WFE/WFI usage outside of
-	 * cpuidle (such as WFE/WFI usage in __delay()).
-	 *
-	 * A new scale_freq_data callback is installed in fie_cpuhp_up().
-	 */
-	topology_clear_scale_freq_source(SCALE_FREQ_SOURCE_ARCH,
-					 cpu_possible_mask);
-
 	/* Register the CPU hotplug notifier with calls to all online CPUs */
 	cpuhp_state = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "fie",
 					fie_cpuhp_up, fie_cpuhp_down);
-	BUG_ON(cpuhp_state <= 0);
+	if (cpuhp_state < 0)
+		return cpuhp_state;
 
 	/* Precompute arithmetic to convert between ticks and nanoseconds */
 	calc_cntpct_arith();
