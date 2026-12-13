@@ -99,6 +99,7 @@ struct cpu_pmu {
 	struct pmu_stat cur[2];
 	bool idle;
 	bool baseline;
+	u64 throttle_after;
 	struct sfd_data {
 		raw_spinlock_t lock;
 		u64 cpu_cyc;
@@ -107,6 +108,7 @@ struct cpu_pmu {
 	} sfd; /* Scale Frequency Data */
 	struct htd_data {
 		u64 start;
+		u64 end;
 		u64 cpu_cyc;
 		u64 const_cyc;
 	} htd; /* Hardware Throttle Data */
@@ -533,7 +535,7 @@ static void fie_rate_latched(int cpu, const struct fie_rate_info *cookie)
 
 static void reset_htd_data(struct htd_data *htd)
 {
-	htd->cpu_cyc = htd->const_cyc = htd->start = 0;
+	htd->cpu_cyc = htd->const_cyc = htd->start = htd->end = 0;
 }
 
 static void add_htd_data(struct htd_data *htd, const struct pmu_stat *cur,
@@ -541,9 +543,10 @@ static void add_htd_data(struct htd_data *htd, const struct pmu_stat *cur,
 {
 	/* Record the starting time of this sample window */
 	if (!htd->start)
-		htd->start = cur->cntpct;
+		htd->start = prev->cntpct;
 
 	/* Accumulate data for calculating the CPU's frequency */
+	htd->end = cur->cntpct;
 	htd->cpu_cyc += cur->cpu_cyc - prev->cpu_cyc;
 	htd->const_cyc += cur->const_cyc - prev->const_cyc;
 }
@@ -555,7 +558,7 @@ static void update_cpu_hw_throttle(void)
 	struct cpu_pmu *pmu = &per_cpu(cpu_pmu_evs, cpu);
 	struct htd_data *htd = &pmu->htd;
 	struct fie_rate_info rate_info;
-	u64 freq, max_freq;
+	u64 freq, max_freq, ramp_ticks = 0;
 
 	if (!t || !cpu_active(cpu) || !pmu->cur_ptr[0] || pmu->idle)
 		goto reset_stats;
@@ -566,12 +569,15 @@ static void update_cpu_hw_throttle(void)
 	 * that checking for hardware throttling is pointless; as such, the
 	 * stats should be reset so that stale data is not carried forward.
 	 */
-	if (htd->const_cyc < cpu_min_sample_cntpct)
+	if (htd->start && htd->start < pmu->throttle_after)
+		ramp_ticks = pmu->throttle_after - htd->start;
+	if (htd->const_cyc < cpu_min_sample_cntpct + ramp_ticks)
 		goto reset_stats;
 
 	/* Calculate the measured frequency */
 	max_freq = per_cpu(cpu_max_freq, cpu);
-	freq = measured_freq_khz(htd->cpu_cyc, htd->const_cyc);
+	/* Allow zero cycles during the overlap to bound the post-ramp rate. */
+	freq = measured_freq_khz(htd->cpu_cyc, htd->const_cyc - ramp_ticks);
 	freq = min(max_freq, freq);
 
 	/*
@@ -613,7 +619,7 @@ static void update_cpu_hw_throttle(void)
 			goto reset_stats;
 	} else {
 		/* Reject sample windows older than the last rate switch */
-		if (htd->start < rate_info.set_time)
+		if (ramp_ticks || htd->start < rate_info.set_time)
 			goto reset_stats;
 
 		/*
@@ -682,6 +688,7 @@ static bool fie_sample(int cpu, struct cpu_pmu *pmu, struct pmu_stat *cur,
 	pmu_update_stats(cpu, pmu, cur, prev);
 	if (unlikely(!pmu->baseline)) {
 		pmu->baseline = true;
+		pmu->throttle_after = cur->cntpct + cpu_ramp_up_lat_cntpct;
 		return false;
 	}
 	if (likely(cur->cpu_cyc > prev->cpu_cyc &&
@@ -739,7 +746,7 @@ static void update_freq_scale(int cpu, struct rq *rq, bool local_cpu)
 	if (local_cpu) {
 		if (!fie_sample(cpu, pmu, &cur, &prev))
 			goto remote;
-		if (!pmu->idle)
+		if (!pmu->idle && cur.cntpct > pmu->throttle_after)
 			add_htd_data(htd, &cur, &prev);
 	}
 
@@ -896,6 +903,7 @@ static void fie_cpu_idle(int cpu, bool idle)
 			raw_spin_unlock(&sfd->lock);
 		}
 		set_cpu_hw_throttle_idle(cpu, false);
+		pmu->throttle_after = cur.cntpct + cpu_ramp_up_lat_cntpct;
 
 		/* Discard stale hardware throttle detection data */
 		reset_htd_data(htd);
