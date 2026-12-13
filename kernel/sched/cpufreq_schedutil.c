@@ -203,22 +203,14 @@ static bool sugov_update_next_freq(struct sugov_policy *sg_policy, u64 time,
 		 */
 		if (cpufreq_driver_test_flags(CPUFREQ_NEED_UPDATE_LIMITS))
 			goto must_update;
+	} else if (next_freq < sg_policy->next_freq &&
+		   sugov_should_rate_limit(sg_policy, time)) {
+		/* Retry this request once the down rate limit expires. */
+		sg_policy->cached_raw_freq = UINT_MAX;
+		return false;
 	}
 
-	/*
-	 * When a frequency update isn't mandatory (!need_freq_update), the rate
-	 * limit is checked again upon frequency reduction because systems with
-	 * frequency-invariant utilization bypass the rate limit check entirely
-	 * in sugov_should_update_freq(). This is done so that the rate limit
-	 * can be applied only for frequency reduction when frequency-invariant
-	 * utilization is present. Now that the next frequency is known, the
-	 * rate limit can be selectively applied to frequency reduction on such
-	 * systems. A check for arch_scale_freq_invariant() is omitted here
-	 * because unconditionally rechecking the rate limit is cheaper.
-	 */
-	if (next_freq == sg_policy->next_freq ||
-	    (next_freq < sg_policy->next_freq &&
-	     sugov_should_rate_limit(sg_policy, time)))
+	if (next_freq == sg_policy->next_freq)
 		return false;
 
 must_update:
@@ -292,7 +284,7 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 	 * higher than it.
 	 */
 	if (mult_frac(100, freq - h_freq, l_freq - h_freq) < 20)
-		return h_freq;
+		return cpufreq_driver_resolve_freq(policy, h_freq);
 
 	return l_freq;
 }
@@ -1103,6 +1095,7 @@ static void sugov_limits(struct cpufreq_policy *policy)
 		 */
 		freq = cpufreq_driver_resolve_freq(policy, freq);
 
+		sg_policy->need_freq_update = true;
 		if (sugov_update_next_freq(sg_policy, now, freq)) {
 			sg_policy->cached_raw_freq = freq;
 			cpufreq_driver_fast_switch(sg_policy->policy, freq);
