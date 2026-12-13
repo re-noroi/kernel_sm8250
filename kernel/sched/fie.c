@@ -10,6 +10,7 @@
 #include <linux/sched/topology.h>
 #include <linux/units.h>
 #include <asm/arch_timer.h>
+#include <asm/cpufeature.h>
 #include <asm/cputype.h>
 #include <asm/perf_event.h>
 #include <asm/sysreg.h>
@@ -109,6 +110,7 @@ struct cpu_pmu {
 	 */
 	struct pmu_stat *cur_ptr[2] __aligned(16);
 	struct pmu_stat cur[2];
+	bool idle;
 	struct sfd_data {
 		raw_spinlock_t lock;
 		u64 cpu_cyc;
@@ -137,7 +139,6 @@ enum cpu_throttle_src {
 };
 
 struct throt_data {
-	struct list_head node;
 	raw_spinlock_t throt_lock;
 	raw_spinlock_t idle_cpu_lock;
 	raw_spinlock_t rate_lock;
@@ -146,12 +147,10 @@ struct throt_data {
 	unsigned int idle_cpus;
 	unsigned int nr_domain_cpus;
 	u64 last_htd_cntpct;
-	int cpu;
 	struct fie_rate_info rate;
 };
 
 static DEFINE_PER_CPU_READ_MOSTLY(struct throt_data *, domain_throt_data);
-static LIST_HEAD(domain_throt_list);
 
 static DEFINE_STATIC_KEY_FALSE(fie_ready);
 static int cpuhp_state;
@@ -178,26 +177,28 @@ static __always_inline bool cpu_supports_amu_const(int cpu)
 
 void fie_init_cpu_domain(const struct cpumask *cpus, unsigned int max_freq)
 {
-	struct throt_data *t;
+	struct throt_data *t = per_cpu(domain_throt_data, cpumask_first(cpus));
 	int cpu;
 
-	for_each_cpu(cpu, cpus)
+	/*
+	 * Qualcomm's clock domains are fixed by the device tree. Reuse the
+	 * same throttle data if CPUFreq registers the hardware again.
+	 */
+	if (!t) {
+		t = kzalloc(sizeof(*t), GFP_KERNEL | __GFP_NOFAIL);
+		memset32(t->cap, UINT_MAX, ARRAY_SIZE(t->cap));
+		raw_spin_lock_init(&t->throt_lock);
+		raw_spin_lock_init(&t->idle_cpu_lock);
+		raw_spin_lock_init(&t->rate_lock);
+		cpumask_copy(&t->cpus, cpus);
+		t->nr_domain_cpus = cpumask_weight(cpus);
+		t->idle_cpus = t->nr_domain_cpus;
+	}
+
+	for_each_cpu(cpu, cpus) {
 		per_cpu(cpu_max_freq, cpu) = max_freq;
-
-	t = kzalloc(sizeof(*t), GFP_KERNEL);
-	BUG_ON(!t);
-	memset32(t->cap, UINT_MAX, ARRAY_SIZE(t->cap));
-	raw_spin_lock_init(&t->throt_lock);
-	raw_spin_lock_init(&t->idle_cpu_lock);
-	raw_spin_lock_init(&t->rate_lock);
-	cpumask_copy(&t->cpus, cpus);
-	t->cpu = cpumask_first(cpus);
-	t->nr_domain_cpus = cpumask_weight(cpus);
-
-	for_each_cpu(cpu, cpus)
 		per_cpu(domain_throt_data, cpu) = t;
-
-	list_add_tail(&t->node, &domain_throt_list);
+	}
 }
 EXPORT_SYMBOL_GPL(fie_init_cpu_domain);
 
@@ -637,10 +638,13 @@ reset_stats:
 static void set_cpu_hw_throttle_idle(int cpu, bool idle)
 {
 	struct throt_data *t = per_cpu(domain_throt_data, cpu);
+	struct cpu_pmu *pmu = &per_cpu(cpu_pmu_evs, cpu);
 
-	if (!t)
+	/* An idle exit may be the first callback seen at startup. */
+	if (!t || pmu->idle == idle)
 		return;
 
+	pmu->idle = idle;
 	raw_spin_lock(&t->idle_cpu_lock);
 	if (idle) {
 		/*
@@ -901,8 +905,11 @@ static int fie_cpuhp_up(unsigned int cpu)
 
 	topology_set_scale_freq_source(&fie_sfd, cpumask_of(cpu));
 
-	/* Clear the hardware throttle idle flag for this CPU */
+	/* Account this CPU as active exactly once. */
+	pmu->idle = true;
+	local_irq_disable();
 	set_cpu_hw_throttle_idle(cpu, false);
+	local_irq_enable();
 	return 0;
 }
 
