@@ -41,6 +41,7 @@ static u64 cpu_ramp_up_lat_cntpct __read_mostly = 500 * NSEC_PER_USEC;
 #define cpu_freqs_similar(lower_freq, higher_freq) \
 	((u64)(lower_freq) * 1078 >= (u64)(higher_freq) * 1024)
 
+static u64 cpu_max_htd_age __read_mostly;
 static u64 cntpct_rate __read_mostly;
 
 static u64 measured_freq_khz(u64 cycles, u64 ticks)
@@ -63,6 +64,7 @@ static u64 ns_to_cntpct(u64 ns)
 static void calc_cntpct_arith(void)
 {
 	cntpct_rate = arch_timer_get_rate();
+	cpu_max_htd_age = DIV_ROUND_UP_ULL(2 * cntpct_rate, HZ);
 	cpu_min_sample_cntpct = ns_to_cntpct(cpu_min_sample_cntpct);
 	cpu_ramp_up_lat_cntpct = ns_to_cntpct(cpu_ramp_up_lat_cntpct);
 }
@@ -137,6 +139,7 @@ struct throt_data {
 	unsigned int idle_cpus;
 	unsigned int nr_domain_cpus;
 	u64 last_htd_cntpct;
+	u64 last_htd_end;
 	struct fie_rate_info rate;
 };
 
@@ -455,23 +458,15 @@ static void pmu_update_stats(int cpu, struct cpu_pmu *pmu,
 static void update_thermal_pressure(struct throt_data *t,
 				    enum cpu_throttle_src src, unsigned int cap)
 {
-	unsigned int capped_freq = UINT_MAX;
-	int i;
+	unsigned int limit = min(t->cap[CPU_CPUFREQ_THROTTLE], t->cap[CPU_HW_THROTTLE]);
 
-	/*
-	 * Update the thermal pressure for the designated source if it's
-	 * different, and then aggregate the thermal pressure applied by all
-	 * sources. This updates all CPUs within the same clock domain.
-	 */
 	if (t->cap[src] == cap)
 		return;
 
-	t->cap[src] = cap;
-	for (i = 0; i < ARRAY_SIZE(t->cap); i++) {
-		if (t->cap[i] < capped_freq)
-			capped_freq = t->cap[i];
-	}
-	arch_update_hw_pressure(&t->cpus, capped_freq);
+	WRITE_ONCE(t->cap[src], cap);
+	cap = min(t->cap[CPU_CPUFREQ_THROTTLE], t->cap[CPU_HW_THROTTLE]);
+	if (limit != cap)
+		arch_update_hw_pressure(&t->cpus, cap);
 }
 
 void fie_cpufreq_pressure(int cpu, unsigned int cap)
@@ -572,7 +567,7 @@ static void update_cpu_hw_throttle(void)
 	if (htd->start && htd->start < pmu->throttle_after)
 		ramp_ticks = pmu->throttle_after - htd->start;
 	if (htd->const_cyc < cpu_min_sample_cntpct + ramp_ticks)
-		goto reset_stats;
+		goto no_sample;
 
 	/* Calculate the measured frequency */
 	max_freq = per_cpu(cpu_max_freq, cpu);
@@ -616,11 +611,11 @@ static void update_cpu_hw_throttle(void)
 		 * the scheduler that this CPU domain is throttled.
 		 */
 		if (htd->start < rate_info.set_time + cpu_ramp_up_lat_cntpct)
-			goto reset_stats;
+			goto no_sample;
 	} else {
 		/* Reject sample windows older than the last rate switch */
 		if (ramp_ticks || htd->start < rate_info.set_time)
-			goto reset_stats;
+			goto no_sample;
 
 		/*
 		 * Notify that the requested rate is now "latched"; i.e., that
@@ -640,10 +635,21 @@ static void update_cpu_hw_throttle(void)
 	raw_spin_lock(&t->throt_lock);
 	if (htd->start > t->last_htd_cntpct) {
 		t->last_htd_cntpct = htd->start;
+		t->last_htd_end = htd->end;
 		update_thermal_pressure(t, CPU_HW_THROTTLE, freq);
 	}
 	raw_spin_unlock(&t->throt_lock);
 
+	goto reset_stats;
+
+no_sample:
+	/* Siblings may alternate short bursts without idling together. */
+	if (READ_ONCE(t->cap[CPU_HW_THROTTLE]) != UINT_MAX) {
+		raw_spin_lock(&t->throt_lock);
+		if (arch_counter_get_cntpct() - t->last_htd_end >= cpu_max_htd_age)
+			update_thermal_pressure(t, CPU_HW_THROTTLE, UINT_MAX);
+		raw_spin_unlock(&t->throt_lock);
+	}
 reset_stats:
 	reset_htd_data(htd);
 }
