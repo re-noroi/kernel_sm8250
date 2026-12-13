@@ -41,41 +41,28 @@ static u64 cpu_ramp_up_lat_cntpct __read_mostly = 500 * NSEC_PER_USEC;
 #define cpu_freqs_similar(lower_freq, higher_freq) \
 	((u64)(lower_freq) * 1078 >= (u64)(higher_freq) * 1024)
 
-/*
- * CNTPCT_EL0 arithmetic helpers to avoid overflowing a u64 when converting
- * between ticks and nanoseconds. This avoids needing mult_frac() in a hot path.
- */
-static u64 cntpct_mult __read_mostly;
-static u64 cntpct_div __read_mostly;
+static u64 cntpct_rate __read_mostly;
 
-static u64 cntpct_to_ns(u64 cntpct)
+static u64 measured_freq_khz(u64 cycles, u64 ticks)
 {
-	return cntpct * cntpct_mult / cntpct_div;
+	u64 hz;
+
+	if (likely(!check_mul_overflow(cycles, cntpct_rate, &hz)))
+		hz = div64_u64(hz, ticks);
+	else
+		hz = mul_u64_u64_div_u64(cycles, cntpct_rate, ticks);
+
+	return div_u64(hz, HZ_PER_KHZ);
 }
 
 static u64 ns_to_cntpct(u64 ns)
 {
-	return DIV_ROUND_UP_ULL(ns * cntpct_div, cntpct_mult);
+	return DIV_ROUND_UP_ULL(ns * cntpct_rate, NSEC_PER_SEC);
 }
 
 static void calc_cntpct_arith(void)
 {
-	int cd;
-
-	/*
-	 * Calculate lossless arithmetic to convert between timer ticks and
-	 * nanoseconds, extracting all common denominators up through 10.
-	 */
-	cntpct_mult = NSEC_PER_SEC;
-	cntpct_div = arch_timer_get_rate();
-	for (cd = 10; cd > 1; cd--) {
-		while (!(cntpct_mult % cd) && !(cntpct_div % cd)) {
-			cntpct_div /= cd;
-			cntpct_mult /= cd;
-		}
-	}
-
-	/* Compute all nanosecond time intervals in terms of CNTPCT_EL0 ticks */
+	cntpct_rate = arch_timer_get_rate();
 	cpu_min_sample_cntpct = ns_to_cntpct(cpu_min_sample_cntpct);
 	cpu_ramp_up_lat_cntpct = ns_to_cntpct(cpu_ramp_up_lat_cntpct);
 }
@@ -568,7 +555,7 @@ static void update_cpu_hw_throttle(void)
 	struct cpu_pmu *pmu = &per_cpu(cpu_pmu_evs, cpu);
 	struct htd_data *htd = &pmu->htd;
 	struct fie_rate_info rate_info;
-	u64 freq, max_freq, ns;
+	u64 freq, max_freq;
 
 	if (!t || !cpu_active(cpu) || !pmu->cur_ptr[0] || pmu->idle)
 		goto reset_stats;
@@ -584,8 +571,8 @@ static void update_cpu_hw_throttle(void)
 
 	/* Calculate the measured frequency */
 	max_freq = per_cpu(cpu_max_freq, cpu);
-	ns = cntpct_to_ns(htd->const_cyc);
-	freq = min(max_freq, USEC_PER_SEC * htd->cpu_cyc / ns);
+	freq = measured_freq_khz(htd->cpu_cyc, htd->const_cyc);
+	freq = min(max_freq, freq);
 
 	/*
 	 * It may take a while for a CPU frequency change to latch, or the
@@ -774,12 +761,13 @@ static void update_freq_scale(int cpu, struct rq *rq, bool local_cpu)
 	if (rq->cpu == cpu) {
 		if (sfd->const_cyc >= cpu_min_sample_cntpct) {
 			u64 max_freq = per_cpu(cpu_max_freq, cpu);
-			u64 freq, ns = cntpct_to_ns(sfd->const_cyc);
+			u64 freq;
 
 			/* Report the measured frequency and reset the stats */
-			freq = min(max_freq, USEC_PER_SEC * sfd->cpu_cyc / ns);
-			per_cpu(arch_freq_scale, cpu) =
-				SCHED_CAPACITY_SCALE * freq / max_freq;
+			freq = measured_freq_khz(sfd->cpu_cyc, sfd->const_cyc);
+			freq = min(max_freq, freq);
+			WRITE_ONCE(per_cpu(arch_freq_scale, cpu),
+				   SCHED_CAPACITY_SCALE * freq / max_freq);
 			reset_sfd_data(sfd);
 		} else if (sfd->const_cyc) {
 			/*
