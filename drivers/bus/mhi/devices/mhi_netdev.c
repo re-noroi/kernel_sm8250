@@ -124,6 +124,7 @@ struct mhi_netdev_priv {
 struct mhi_netbuf {
 	struct mhi_buf mhi_buf; /* this must be first element */
 	bool recycle;
+	u8 order; /* effective allocation order (may be < mhi_netdev->order) */
 	void (*unmap)(struct device *dev, dma_addr_t addr, size_t size,
 		      enum dma_data_direction dir);
 };
@@ -159,16 +160,37 @@ static struct mhi_netbuf *mhi_netdev_alloc(struct device *dev,
 	struct mhi_netbuf *netbuf;
 	struct mhi_buf *mhi_buf;
 	void *vaddr;
+	unsigned int try_order = order;
+
+	/*
+	 * Fall back to smaller orders under fragmentation instead of
+	 * failing outright: a full-size (order-3, 32K) buffer may be
+	 * unavailable right after a modem power cycle while smaller
+	 * blocks are plentiful. Fallback attempts add __GFP_NOWARN so
+	 * the intermediate failures do not spam warn_alloc; the caller
+	 * only sees NULL when even order-0 fails. The effective order
+	 * is recorded per-buffer because every free site must release
+	 * with the order the page was actually allocated at.
+	 */
+	/* Full order first, with the caller's original warn semantics. */
 
 	page = __dev_alloc_pages(gfp | __GFP_NOMEMALLOC, order);
+	while (!page && try_order > 0) {
+		try_order--;
+		page = __dev_alloc_pages(gfp | __GFP_NOMEMALLOC |
+					 __GFP_NOWARN, try_order);
+	}
 	if (!page)
 		return NULL;
+
+	order = try_order;
 
 	vaddr = page_address(page);
 
 	/* we going to use the end of page to store cached data */
 	netbuf = vaddr + (PAGE_SIZE << order) - sizeof(*netbuf);
 	netbuf->recycle = false;
+	netbuf->order = order;
 	mhi_buf = (struct mhi_buf *)netbuf;
 	mhi_buf->page = page;
 	mhi_buf->buf = vaddr;
@@ -400,7 +422,7 @@ static void mhi_netdev_free_pool(struct mhi_netdev *mhi_netdev)
 		list_del(&mhi_buf->node);
 		dma_unmap_page(dev, mhi_buf->dma_addr, mhi_buf->len,
 			       DMA_FROM_DEVICE);
-		__free_pages(mhi_buf->page, mhi_netdev->order);
+		__free_pages(mhi_buf->page, ((struct mhi_netbuf *)mhi_buf)->order);
 	}
 
 	kfree(mhi_netdev->recycle_pool);
@@ -408,7 +430,7 @@ static void mhi_netdev_free_pool(struct mhi_netdev *mhi_netdev)
 	/* free the bg pool */
 	list_for_each_entry_safe(mhi_buf, tmp, mhi_netdev->bg_pool, node) {
 		list_del(&mhi_buf->node);
-		__free_pages(mhi_buf->page, mhi_netdev->order);
+		__free_pages(mhi_buf->page, ((struct mhi_netbuf *)mhi_buf)->order);
 		mhi_netdev->bg_pool_size--;
 	}
 
@@ -786,7 +808,7 @@ static void mhi_netdev_push_skb(struct mhi_netdev *mhi_netdev,
 
 		if (netbuf->recycle)
 			list_del(&mhi_buf->node);
-		__free_pages(mhi_buf->page, mhi_netdev->order);
+		__free_pages(mhi_buf->page, ((struct mhi_netbuf *)mhi_buf)->order);
 		return;
 	}
 
@@ -813,7 +835,7 @@ static void mhi_netdev_xfer_dl_cb(struct mhi_device *mhi_dev,
 
 	/* modem is down, drop the buffer */
 	if (mhi_result->transaction_status == -ENOTCONN) {
-		__free_pages(mhi_buf->page, mhi_netdev->order);
+		__free_pages(mhi_buf->page, ((struct mhi_netbuf *)mhi_buf)->order);
 		return;
 	}
 
@@ -848,7 +870,7 @@ static void mhi_netdev_xfer_dl_cb(struct mhi_device *mhi_dev,
 	} else {
 		if (netbuf->recycle)
 			list_del(&mhi_buf->node);
-		__free_pages(mhi_buf->page, mhi_netdev->order);
+		__free_pages(mhi_buf->page, ((struct mhi_netbuf *)mhi_buf)->order);
 	}
 }
 
