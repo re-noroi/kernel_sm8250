@@ -1851,6 +1851,12 @@ QDF_STATUS lim_process_auth_frame_no_session(struct mac_context *mac, uint8_t *p
 		       (uint32_t) pRxAuthFrameBody->authTransactionSeqNumber,
 		       (uint32_t) pRxAuthFrameBody->authStatusCode,
 		       (uint32_t) mac->lim.gLimNumPreAuthContexts);
+	pe_info("Pre-Auth RX: type: %d seqnum: %d status: %d %d from " QDF_MAC_ADDR_FMT,
+		(uint32_t)pRxAuthFrameBody->authAlgoNumber,
+		(uint32_t)pRxAuthFrameBody->authTransactionSeqNumber,
+		(uint32_t)pRxAuthFrameBody->authStatusCode,
+		(uint32_t)mac->lim.gLimNumPreAuthContexts,
+		QDF_MAC_ADDR_REF(pHdr->sa));
 	switch (pRxAuthFrameBody->authTransactionSeqNumber) {
 	case SIR_MAC_AUTH_FRAME_2:
 		if (pRxAuthFrameBody->authStatusCode != eSIR_MAC_SUCCESS_STATUS) {
