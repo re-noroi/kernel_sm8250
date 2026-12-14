@@ -5677,6 +5677,13 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 		bw_config_size = sizeof(struct cam_isp_bw_config) + ((bw_config_u->num_rdi-1)*
 					sizeof(struct cam_isp_bw_vote));
 
+		/* Never copy past the validated blob (vmap) extent. */
+		if (bw_config_size > blob_size) {
+			CAM_ERR(CAM_ISP, "Invalid blob size %u expected %zu",
+				blob_size, bw_config_size);
+			return -EINVAL;
+		}
+
 		rc = cam_common_mem_kdup((void **)&bw_config, bw_config_u, bw_config_size);
 		if (rc) {
 			CAM_ERR(CAM_ISP, "Alloc and copy request bw_config failed");
@@ -5754,6 +5761,13 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 
 		bw_config_size = sizeof(struct cam_isp_bw_config_v2) + ((bw_config_u->num_paths-1)*
 					sizeof(struct cam_axi_per_path_bw_vote));
+
+		/* Never copy past the validated blob (vmap) extent. */
+		if (bw_config_size > blob_size) {
+			CAM_ERR(CAM_ISP, "Invalid blob size %u expected %zu",
+				blob_size, bw_config_size);
+			return -EINVAL;
+		}
 
 		rc = cam_common_mem_kdup((void **)&bw_config, bw_config_u, bw_config_size);
 		if (rc) {
