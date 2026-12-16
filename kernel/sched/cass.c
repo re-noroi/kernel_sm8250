@@ -184,8 +184,10 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 	if (a->eff_util > a->cap_max) {
 		/* Scaling by at least one preserves distinct integer loads. */
 		if (a->cap_max == b->cap_max && a->cap_max <= SCHED_CAPACITY_SCALE) {
-			if (a->eff_util != b->eff_util)
-				return a->eff_util < b->eff_util;
+			if (a->eff_util != b->eff_util) {
+				res = a->eff_util < b->eff_util ? 1 : -1;
+				goto done;
+			}
 		} else if (cass_cmp(b->eff_util * SCHED_CAPACITY_SCALE / b->cap_max,
 				    a->eff_util * SCHED_CAPACITY_SCALE / a->cap_max)) {
 			goto done;
