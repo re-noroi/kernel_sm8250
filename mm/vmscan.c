@@ -4284,7 +4284,7 @@ static int kswapd_cpu_online(unsigned int cpu)
 int kswapd_run(int nid)
 {
 	pg_data_t *pgdat = NODE_DATA(nid);
-	int ret = 0;
+	int ret;
 
 	if (pgdat->kswapd)
 		return 0;
@@ -4296,27 +4296,11 @@ int kswapd_run(int nid)
 		pr_err("Failed to start kswapd on node %d\n", nid);
 		ret = PTR_ERR(pgdat->kswapd);
 		pgdat->kswapd = NULL;
-	}
-
-	ret = kfifo_alloc(&pgdat->kcompress_fifo, KCOMPRESS_FIFO_SIZE,
-			  GFP_KERNEL);
-	if (ret) {
-		pr_err("%s: fail to kfifo_alloc\n", __func__);
 		return ret;
 	}
 
-	pgdat->kcompressd = kthread_create_on_node(kcompressd, pgdat, nid,
-			"kcompressd%d", nid);
-	if (IS_ERR(pgdat->kcompressd)) {
-		pr_err("Failed to start kcompressd on node %d，ret=%ld\n",
-				nid, PTR_ERR(pgdat->kcompressd));
-		pgdat->kcompressd = NULL;
-		kfifo_free(&pgdat->kcompress_fifo);
-	} else {
-		wake_up_process(pgdat->kcompressd);
-	}
-
-	return ret;
+	kcompressd_run(nid);
+	return 0;
 }
 
 /*
@@ -4333,11 +4317,7 @@ void kswapd_stop(int nid)
 		pgdat->kswapd = NULL;
 	}
 
-	if (pgdat->kcompressd) {
-		kthread_stop(pgdat->kcompressd);
-		pgdat->kcompressd = NULL;
-		kfifo_free(&pgdat->kcompress_fifo);
-	}
+	kcompressd_stop(nid);
 }
 
 static int __init kswapd_init(void)
