@@ -407,16 +407,17 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 		val = -1 * level;
 	} else {
 		unsigned int refresh_rate = dsi_panel_get_refresh_rate();
+		u64 busy = priv->bin.busy_time;
 
+		if (refresh_rate >= 120)
+			busy += busy >> 1;
+		else if (refresh_rate == 90)
+			busy += busy >> 2;
+
+		/* Keep the biased sample within the interval sent to TZ. */
 		scm_data[0] = level;
-		scm_data[1] = priv->bin.total_time;
-		if (refresh_rate >= 120) {
-			scm_data[2] = priv->bin.busy_time + (priv->bin.busy_time >> 1);
-		} else if (refresh_rate == 90) {
-			scm_data[2] = priv->bin.busy_time + (priv->bin.busy_time >> 2);
-		} else {
-			scm_data[2] = priv->bin.busy_time;
-		}
+		scm_data[1] = min_t(u64, priv->bin.total_time, U32_MAX);
+		scm_data[2] = min_t(u64, busy, scm_data[1]);
 		scm_data[3] = context_count;
 		__secure_tz_update_entry3(scm_data, sizeof(scm_data),
 					&val, sizeof(val), priv);
