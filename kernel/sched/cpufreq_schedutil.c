@@ -266,9 +266,9 @@ static inline unsigned long apply_dvfs_headroom_cpu(struct sugov_cpu *sg_cpu,
 	const u16 *lut;
 	unsigned long headroom;
 	int scale = 0;
-	unsigned int mult = 100, level_limit, skip_headroom = READ_ONCE(sysctl_hr_skip);
+	unsigned int mult = 100, level_limit;
 
-	if (skip_headroom)
+	if (!util || READ_ONCE(sysctl_hr_skip))
 		return util;
 
 	/* Energy estimation can run while schedutil is stopped. */
