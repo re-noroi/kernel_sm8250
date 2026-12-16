@@ -165,6 +165,16 @@ bool cass_prime_cpu(const struct cass_cpu_cand *c)
 	       arch_scale_cpu_capacity(nr_cpu_ids - 2) != SCHED_CAPACITY_SCALE;
 }
 
+static inline bool cass_shares_resources(int cpu, int prev_cpu, int prev_llc_id)
+{
+#ifdef CONFIG_SCHED_SMT
+	return cpus_share_resources(cpu, prev_cpu);
+#else
+	/* The previous CPU itself has already won or lost the tie. */
+	return READ_ONCE(per_cpu(sd_llc_id, cpu)) == prev_llc_id;
+#endif
+}
+
 /* Returns true if @a is a better CPU than @b */
 static __always_inline
 bool cass_cpu_better(const struct cass_cpu_cand *a,
@@ -253,8 +263,8 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 
 	if (prev_llc_id >= 0) {
 		/* Prefer the CPU that shares cache resources with the previous CPU */
-		if (cass_cmp(cpus_share_resources(a->cpu, prev_cpu),
-			     cpus_share_resources(b->cpu, prev_cpu)))
+		if (cass_cmp(cass_shares_resources(a->cpu, prev_cpu, prev_llc_id),
+			     cass_shares_resources(b->cpu, prev_cpu, prev_llc_id)))
 			goto done;
 	} else {
 		/*
@@ -334,7 +344,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	    per_cpu(sd_llc_size, prev_cpu) >= nr_cpu_ids)
 		prev_llc_id = -1;
 	else
-		prev_llc_id = per_cpu(sd_llc_id, prev_cpu);
+		prev_llc_id = READ_ONCE(per_cpu(sd_llc_id, prev_cpu));
 
 	/*
 	 * Find the best CPU to wake @p on. Although idle_get_state() requires
