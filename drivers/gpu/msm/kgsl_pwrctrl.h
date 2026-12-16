@@ -158,7 +158,6 @@ struct gpu_cx_ipeak_client {
  * @thermal_cycle - Is thermal cycling enabled
  * @thermal_highlow - flag for switching between high and low frequency
  * @limits - list head for limits
- * @limits_lock - spin lock to protect limits list
  * @sysfs_pwr_limit - pointer to the sysfs limits node
  * @cx_ipeak_pwr_limit - pointer to the cx_ipeak limits node
  * @cooling_pwr_limit - pointer to the cooling framework limits node
@@ -213,7 +212,6 @@ struct kgsl_pwrctrl {
 	uint32_t thermal_cycle;
 	uint32_t thermal_highlow;
 	struct list_head limits;
-	spinlock_t limits_lock;
 	struct kgsl_pwr_limit *sysfs_pwr_limit;
 	struct kgsl_pwr_limit *cx_ipeak_pwr_limit;
 	struct kgsl_pwr_limit *cooling_pwr_limit;

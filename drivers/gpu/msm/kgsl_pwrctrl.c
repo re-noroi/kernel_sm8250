@@ -453,6 +453,7 @@ static int kgsl_pwrctrl_cx_ipeak_init(struct kgsl_device *device)
 				pwr->cx_ipeak_pwr_limit);
 		if (ret) {
 			kgsl_pwr_limits_del(pwr->cx_ipeak_pwr_limit);
+			pwr->cx_ipeak_pwr_limit = NULL;
 			if (ret != -ENOENT) {
 				dev_err(device->dev,
 					"Failed to register GPU-CX-Ipeak victim\n");
@@ -746,16 +747,10 @@ static ssize_t thermal_pwrlevel_store(struct device *dev,
 	if (level > pwr->num_pwrlevels - 2)
 		level = pwr->num_pwrlevels - 2;
 
-	if (kgsl_pwr_limits_set_freq(pwr->sysfs_pwr_limit,
-			pwr->pwrlevels[level].gpu_freq)) {
-		dev_err(device->dev,
-				"Failed to set sysfs thermal limit via limits fw\n");
-		mutex_lock(&device->mutex);
-		pwr->thermal_pwrlevel = level;
-		/* Update the current level using the new limit */
-		kgsl_pwrctrl_pwrlevel_change(device, pwr->active_pwrlevel);
-		mutex_unlock(&device->mutex);
-	}
+	ret = kgsl_pwr_limits_set_freq(pwr->sysfs_pwr_limit,
+			pwr->pwrlevels[level].gpu_freq);
+	if (ret)
+		return ret;
 
 	return count;
 }
@@ -2299,11 +2294,8 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 	}
 
 	INIT_LIST_HEAD(&pwr->limits);
-	spin_lock_init(&pwr->limits_lock);
-
-	result = kgsl_pwrctrl_cx_ipeak_init(device);
-	if (result)
-		goto error_cleanup_bus_ib;
+	INIT_WORK(&pwr->thermal_cycle_ws, kgsl_thermal_cycle);
+	timer_setup(&pwr->thermal_timer, kgsl_thermal_timer, 0);
 
 	pwr->cooling_pwr_limit = kgsl_pwr_limits_add(KGSL_DEVICE_3D0);
 	if (IS_ERR_OR_NULL(pwr->cooling_pwr_limit)) {
@@ -2313,15 +2305,27 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 		goto error_cleanup_bus_ib;
 	}
 
-	INIT_WORK(&pwr->thermal_cycle_ws, kgsl_thermal_cycle);
-	timer_setup(&pwr->thermal_timer, kgsl_thermal_timer, 0);
-
 	pwr->sysfs_pwr_limit = kgsl_pwr_limits_add(KGSL_DEVICE_3D0);
+	if (IS_ERR_OR_NULL(pwr->sysfs_pwr_limit)) {
+		result = pwr->sysfs_pwr_limit ? PTR_ERR(pwr->sysfs_pwr_limit) : -ENODEV;
+		pwr->sysfs_pwr_limit = NULL;
+		goto error_cleanup_cooling;
+	}
+
+	result = kgsl_pwrctrl_cx_ipeak_init(device);
+	if (result)
+		goto error_cleanup_sysfs;
 
 	kgsl_pwrctrl_vbif_init(device);
 
 	return result;
 
+error_cleanup_sysfs:
+	kgsl_pwr_limits_del(pwr->sysfs_pwr_limit);
+	pwr->sysfs_pwr_limit = NULL;
+error_cleanup_cooling:
+	kgsl_pwr_limits_del(pwr->cooling_pwr_limit);
+	pwr->cooling_pwr_limit = NULL;
 error_cleanup_bus_ib:
 	kfree(pwr->bus_ib);
 error_cleanup_pcl:
@@ -2357,11 +2361,13 @@ void kgsl_pwrctrl_close(struct kgsl_device *device)
 
 	pwr->power_flags = 0;
 
-	if (!IS_ERR_OR_NULL(pwr->sysfs_pwr_limit)) {
+	mutex_lock(&device->mutex);
+	if (pwr->sysfs_pwr_limit) {
 		list_del(&pwr->sysfs_pwr_limit->node);
 		kfree(pwr->sysfs_pwr_limit);
 		pwr->sysfs_pwr_limit = NULL;
 	}
+	mutex_unlock(&device->mutex);
 
 	kgsl_pwr_limits_del(pwr->cooling_pwr_limit);
 	pwr->cooling_pwr_limit = NULL;
@@ -3096,15 +3102,15 @@ static void _update_limits(struct kgsl_pwr_limit *limit, unsigned int reason,
 	struct kgsl_pwr_limit *temp_limit;
 	unsigned int max_level = 0;
 
-	spin_lock(&pwr->limits_lock);
+	/* Serialize the limit requests and the resulting clock change. */
+	mutex_lock(&device->mutex);
 	switch (reason) {
 	case KGSL_PWR_ADD_LIMIT:
 		list_add(&limit->node, &pwr->limits);
 		break;
 	case KGSL_PWR_DEL_LIMIT:
 		list_del(&limit->node);
-		if (list_empty(&pwr->limits))
-			goto done;
+
 		break;
 	case KGSL_PWR_SET_LIMIT:
 		limit->level = level;
@@ -3117,10 +3123,6 @@ static void _update_limits(struct kgsl_pwr_limit *limit, unsigned int reason,
 		max_level = max_t(unsigned int, max_level, temp_limit->level);
 	}
 
-done:
-	spin_unlock(&pwr->limits_lock);
-
-	mutex_lock(&device->mutex);
 	pwr->thermal_pwrlevel = max_level;
 	kgsl_pwrctrl_pwrlevel_change(device, pwr->active_pwrlevel);
 	mutex_unlock(&device->mutex);
