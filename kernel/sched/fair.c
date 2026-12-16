@@ -80,7 +80,7 @@ static int thirty	= 30;
 static int hundred	= 100;
 static int minus_fifty = -50;
 
-DEFINE_STATIC_KEY_FALSE(sched_pelt_multiplier);
+DEFINE_STATIC_KEY_MAYBE(CONFIG_JUMP_LABEL, sched_pelt_multiplier);
 unsigned int sysctl_sched_pelt_multiplier = 1;
 
 #ifdef CONFIG_JUMP_LABEL

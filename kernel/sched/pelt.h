@@ -5,11 +5,10 @@
  * PELT fast-ramp ("multiplier") toggle.
  *
  * When enabled (and EAS is active), skip PELT decay for the currently
- * running entity so utilization ramps up much faster.  On some hardware
- * this draws noticeably more power/heat, so it is off by default and
- * toggled at runtime via the "sched_pelt_multiplier" sysctl.
+ * running entity so utilization ramps up much faster. With jump labels,
+ * fast ramp defaults to on and can be disabled via sched_pelt_multiplier.
  */
-DECLARE_STATIC_KEY_FALSE(sched_pelt_multiplier);
+DECLARE_STATIC_KEY_MAYBE(CONFIG_JUMP_LABEL, sched_pelt_multiplier);
 
 #define sched_pelt_multiplier_enabled() \
 	static_branch_unlikely(&sched_pelt_multiplier)
