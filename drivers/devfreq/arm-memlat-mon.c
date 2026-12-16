@@ -252,7 +252,8 @@ static unsigned long get_cnt(struct memlat_hwmon *hw)
 			devstats->mem_count = 1;
 		}
 
-		if (mon->access_ev_id && mon->wb_ev_id)
+		if (mon->access_ev_id && mon->wb_ev_id &&
+		    mon->access_ev[mon_idx].last_delta)
 			devstats->wb_pct =
 				mult_frac(100, mon->wb_ev[mon_idx].last_delta,
 					  mon->access_ev[mon_idx].last_delta);
@@ -269,6 +270,22 @@ static void delete_event(struct event_data *event)
 	if (event->pevent) {
 		perf_event_release_kernel(event->pevent);
 		event->pevent = NULL;
+	}
+}
+
+static void free_mon_evs(struct memlat_mon *mon)
+{
+	unsigned int cpu;
+
+	for_each_cpu(cpu, &mon->cpus) {
+		unsigned int idx = cpu - cpumask_first(&mon->cpus);
+
+		if (mon->wb_ev)
+			delete_event(&mon->wb_ev[idx]);
+		if (mon->access_ev)
+			delete_event(&mon->access_ev[idx]);
+		if (mon->miss_ev)
+			delete_event(&mon->miss_ev[idx]);
 	}
 }
 
@@ -298,8 +315,11 @@ static int set_event(struct event_data *ev, int cpu, unsigned int event_id,
 
 	attr->config = event_id;
 	pevent = perf_event_create_kernel_counter(attr, cpu, NULL, NULL, NULL);
-	if (IS_ERR(pevent))
+	if (IS_ERR(pevent)) {
+		pr_err("CPU%d event %#x setup failed: %ld\n",
+		       cpu, event_id, PTR_ERR(pevent));
 		return PTR_ERR(pevent);
+	}
 
 	ev->pevent = pevent;
 	perf_event_enable(pevent);
@@ -320,11 +340,11 @@ static int init_common_evs(struct memlat_cpu_grp *cpu_grp,
 			ret = set_event(&common_evs[i], cpu,
 					cpu_grp->common_ev_ids[i], attr);
 			if (ret)
-				break;
+				return ret;
 		}
 	}
 
-	return ret;
+	return 0;
 }
 
 static void free_common_evs(struct memlat_cpu_grp *cpu_grp)
@@ -414,21 +434,11 @@ static int start_hwmon(struct memlat_hwmon *hw)
 		return -ENOMEM;
 
 	mutex_lock(&cpu_grp->mons_lock);
-	should_init_cpu_grp = !(cpu_grp->num_active_mons++);
+	should_init_cpu_grp = !cpu_grp->num_active_mons;
 	if (should_init_cpu_grp) {
 		ret = init_common_evs(cpu_grp, attr);
 		if (ret)
 			goto unlock_out;
-
-		cpu_grp->thread = kthread_run(memlat_thread, cpu_grp, "memlat_%d",
-					      cpumask_first(&cpu_grp->cpus));
-		if (IS_ERR(cpu_grp->thread)) {
-			ret = PTR_ERR(cpu_grp->thread);
-			dev_err(mon->hw.dev, "Failed to create memlat kthread: %d\n",
-				ret);
-			cpu_grp->thread = NULL;
-			goto unlock_out;
-		}
 	}
 
 	if (mon->miss_ev) {
@@ -454,7 +464,20 @@ static int start_hwmon(struct memlat_hwmon *hw)
 		}
 	}
 
+	if (should_init_cpu_grp) {
+		cpu_grp->thread = kthread_run(memlat_thread, cpu_grp, "memlat_%d",
+					      cpumask_first(&cpu_grp->cpus));
+		if (IS_ERR(cpu_grp->thread)) {
+			ret = PTR_ERR(cpu_grp->thread);
+			dev_err(mon->hw.dev, "Failed to create memlat kthread: %d\n",
+				ret);
+			cpu_grp->thread = NULL;
+			goto unlock_out;
+		}
+	}
+
 	mon->is_active = true;
+	cpu_grp->num_active_mons++;
 
 	if (should_init_cpu_grp)
 		hrtimer_start(&cpu_grp->timer,
@@ -462,20 +485,12 @@ static int start_hwmon(struct memlat_hwmon *hw)
 			      HRTIMER_MODE_REL);
 
 unlock_out:
-	if (ret < 0 && should_init_cpu_grp) {
-		struct task_struct *thread = cpu_grp->thread;
-
-		cpu_grp->thread = NULL;
-		hrtimer_cancel(&cpu_grp->timer);
-		free_common_evs(cpu_grp);
-
-		mutex_unlock(&cpu_grp->mons_lock);
-
-		if (thread)
-			kthread_stop(thread);
-	} else {
-		mutex_unlock(&cpu_grp->mons_lock);
+	if (ret) {
+		free_mon_evs(mon);
+		if (should_init_cpu_grp)
+			free_common_evs(cpu_grp);
 	}
+	mutex_unlock(&cpu_grp->mons_lock);
 
 	kfree(attr);
 
@@ -491,13 +506,11 @@ static void stop_hwmon(struct memlat_hwmon *hw)
 	mutex_lock(&cpu_grp->mons_lock);
 	mon->is_active = false;
 	cpu_grp->num_active_mons--;
+	free_mon_evs(mon);
 
 	for_each_cpu(cpu, &mon->cpus) {
-		unsigned int idx = cpu - cpumask_first(&mon->cpus);
 		struct dev_stats *devstats = to_devstats(mon, cpu);
 
-		if (mon->miss_ev)
-			delete_event(&mon->miss_ev[idx]);
 		devstats->inst_count = 0;
 		devstats->mem_count = 0;
 		devstats->freq = 0;
