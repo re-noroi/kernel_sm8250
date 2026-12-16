@@ -279,6 +279,23 @@ done:
 	return false;
 }
 
+static inline unsigned int cass_nr_running(struct rq *rq)
+{
+	unsigned int nr = READ_ONCE(rq->nr_running);
+	unsigned int queued, runnable;
+
+	if (!nr)
+		return 0;
+
+	/* Remote counters can change between reads. Bound both subtractions. */
+	queued = READ_ONCE(rq->cfs.h_nr_queued);
+	runnable = READ_ONCE(rq->cfs.h_nr_runnable);
+	if (runnable >= queued)
+		return nr;
+
+	return nr - min(nr, queued - runnable);
+}
+
 static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt)
 {
 	struct cass_cpu_cand cands[2], *best = NULL;
@@ -342,8 +359,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		 * sync wakes, treat the current CPU as idle if @current is the
 		 * only running task.
 		 */
-		sync_idle = sync && cpu == this_cpu &&
-			    rq->nr_running - cfs_h_nr_delayed(rq) == 1;
+		curr->nr_running = cass_nr_running(rq);
+		sync_idle = sync && cpu == this_cpu && curr->nr_running == 1;
 		truly_idle = !sync_idle && available_idle_cpu(cpu);
 		is_idle = sync_idle || truly_idle || choose_sched_idle_rq(rq, p);
 
@@ -383,8 +400,6 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 			}
 		}
 
-		/* Track instantaneous runqueue depth to detect burst wakes */
-		curr->nr_running = READ_ONCE(rq->nr_running);
 
 		/* Get the original, maximum _possible_ capacity of this CPU */
 		curr->cap_orig = arch_scale_cpu_capacity(cpu);
