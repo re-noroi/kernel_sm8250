@@ -232,8 +232,10 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 	}
 
 	/* Prefer the CPU with lower idle exit latency */
-	if (a->exit_lat != b->exit_lat)
-		return a->exit_lat < b->exit_lat;
+	if (a->exit_lat != b->exit_lat) {
+		res = a->exit_lat < b->exit_lat ? 1 : -1;
+		goto done;
+	}
 
 	/* Prefer the CPU with higher capacity */
 	if (cass_cmp(a->cap, b->cap))
