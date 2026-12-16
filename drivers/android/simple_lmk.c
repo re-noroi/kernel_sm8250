@@ -96,12 +96,8 @@ static unsigned long find_victims(int *vindex)
 		short adj;
 
 		/*
-		 * Search for suitable tasks with a positive adj (importance).
-		 * Since only tasks with a positive adj can be targeted, that
-		 * naturally excludes tasks which shouldn't be killed, like init
-		 * and kthreads. Although oom_score_adj can still be changed
-		 * while this code runs, it doesn't really matter; we just need
-		 * a snapshot of the task's adj.
+		 * Snapshot nonnegative adjs. Keep adj 0 as a last resort in
+		 * case no less important task can provide any reclaim.
 		 */
 		sig = tsk->signal;
 		adj = READ_ONCE(sig->oom_score_adj);
@@ -131,6 +127,14 @@ static unsigned long find_victims(int *vindex)
 
 		/* Clear out this bucket for the next time reclaim is done */
 		task_bucket[i] = NULL;
+
+		/*
+		 * Accept a partial batch rather than let the size-only sort
+		 * replace background victims with a large foreground app.
+		 * Adj 0 is the last bucket, so no buckets remain to clear.
+		 */
+		if (i == 0 && pages_found)
+			break;
 
 		/* Iterate through every task with this adj */
 		old_vindex = *vindex;
