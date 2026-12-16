@@ -150,6 +150,9 @@ struct throt_data {
 static DEFINE_PER_CPU_READ_MOSTLY(struct throt_data *, domain_throt_data);
 
 static DEFINE_STATIC_KEY_FALSE(fie_ready);
+static DEFINE_MUTEX(fie_init_lock);
+static bool fie_initialized;
+static bool cpufreq_ready = !IS_ENABLED(CONFIG_ARM_QCOM_CPUFREQ_HW);
 static int cpuhp_state;
 
 enum pmu_events {
@@ -1096,11 +1099,17 @@ static int fie_reboot(struct notifier_block *notifier, unsigned long val,
 	 * it is guaranteed that all hooks which may read PMU registers will
 	 * observe `fie_ready == false`.
 	 */
-	topology_clear_scale_freq_source(SCALE_FREQ_SOURCE_ARCH,
-					 cpu_possible_mask);
-	static_branch_disable(&fie_ready);
-	kick_all_cpus_sync();
-	cpuhp_remove_state_nocalls(cpuhp_state);
+	mutex_lock(&fie_init_lock);
+	fie_initialized = false;
+	if (cpuhp_state > 0) {
+		static_branch_disable(&fie_ready);
+		kick_all_cpus_sync();
+		cpuhp_remove_state_nocalls(cpuhp_state);
+		topology_clear_scale_freq_source(SCALE_FREQ_SOURCE_ARCH,
+						 cpu_possible_mask);
+		cpuhp_state = 0;
+	}
+	mutex_unlock(&fie_init_lock);
 	return NOTIFY_OK;
 }
 
@@ -1110,23 +1119,54 @@ static struct notifier_block fie_reboot_nb = {
 	.priority = INT_MAX
 };
 
-static int __init fie_init(void)
+/* Register after CPUFreq so its policies exist on every hotplug startup. */
+static int fie_start_locked(void)
 {
-	/* Register the CPU hotplug notifier with calls to all online CPUs */
+	if (!fie_initialized || !cpufreq_ready || cpuhp_state > 0)
+		return 0;
+
 	cpuhp_state = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "fie",
 					fie_cpuhp_up, fie_cpuhp_down);
 	if (cpuhp_state < 0)
 		return cpuhp_state;
 
-	/* Precompute arithmetic to convert between ticks and nanoseconds */
-	calc_cntpct_arith();
-
-	/* Begin updating CPU scheduler statistics from update_rq_clock() */
 	static_branch_enable(&fie_ready);
-
-	register_reboot_notifier(&fie_reboot_nb);
-
 	pr_info("FIE: Frequency Invariance Engine initialized\n");
 	return 0;
+}
+
+void fie_cpufreq_ready(bool ready)
+{
+	int ret;
+
+	mutex_lock(&fie_init_lock);
+	cpufreq_ready = ready;
+	if (ready) {
+		ret = fie_start_locked();
+		if (ret)
+			pr_warn("FIE: CPU hotplug registration failed: %d\n", ret);
+	} else if (cpuhp_state > 0) {
+		static_branch_disable(&fie_ready);
+		kick_all_cpus_sync();
+		cpuhp_remove_state(cpuhp_state);
+		cpuhp_state = 0;
+	}
+	mutex_unlock(&fie_init_lock);
+}
+
+static int __init fie_init(void)
+{
+	int ret;
+
+	calc_cntpct_arith();
+	ret = register_reboot_notifier(&fie_reboot_nb);
+	if (ret)
+		return ret;
+
+	mutex_lock(&fie_init_lock);
+	fie_initialized = true;
+	ret = fie_start_locked();
+	mutex_unlock(&fie_init_lock);
+	return ret;
 }
 late_initcall(fie_init);

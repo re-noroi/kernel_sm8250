@@ -1139,6 +1139,7 @@ static int qcom_cpufreq_hw_driver_probe(struct platform_device *pdev)
 	of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
 
 	cpufreq_hw_register_cooling_device(pdev);
+	fie_cpufreq_ready(true);
 
 	return 0;
 }
@@ -1163,6 +1164,8 @@ static int qcom_cpufreq_hw_driver_remove(struct platform_device *pdev)
 
 	if (hp_registered)
 		cpuhp_remove_state_nocalls(CPUHP_AP_ONLINE);
+
+	fie_cpufreq_ready(false);
 
 	/* Let ->offline() stop polling before releasing domain resources. */
 	return cpufreq_unregister_driver(&cpufreq_qcom_hw_driver);

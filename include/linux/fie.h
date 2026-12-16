@@ -17,6 +17,7 @@ struct fie_rate_info {
 	unsigned int freq;
 };
 
+void fie_cpufreq_ready(bool ready);
 void fie_update_rq_clock(struct rq *rq);
 void fie_init_cpu_domain(const struct cpumask *cpus, unsigned int max_freq);
 void fie_cpufreq_pressure(int cpu, unsigned int capped_freq);
