@@ -89,7 +89,7 @@ struct cpufreq_qcom {
 	struct skipped_freq skip_data;
 	int dcvsh_irq;
 	char dcvsh_irq_name[MAX_FN_SIZE];
-	bool exited;
+
 	struct device *irq_dev;
 	struct thermal_cooling_device *cdev;
 	enum {
@@ -473,7 +473,7 @@ static void qcom_cpufreq_ready(struct cpufreq_policy *policy)
 	if (c->irq_dev) {
 		irq_set_affinity_hint(c->dcvsh_irq, &c->related_cpus);
 		mutex_lock(&c->dcvsh_lock);
-		c->exited = true;
+
 		c->lmh_state = LMH_ARMED;
 		enable_irq(c->dcvsh_irq);
 		mutex_unlock(&c->dcvsh_lock);
