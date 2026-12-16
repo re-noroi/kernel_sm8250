@@ -382,6 +382,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 				if (curr->rt_blocked)
 					continue;
 				best = NULL;
+				nr_cands = 1;
 			}
 		}
 
