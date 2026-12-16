@@ -12,12 +12,14 @@
 #include <linux/moduleparam.h>
 #include <linux/oom.h>
 #include <linux/sched/mm.h>
+#include <linux/sizes.h>
 #include <linux/sort.h>
 #include <linux/vmpressure.h>
 #include <uapi/linux/sched/types.h>
 
-/* The minimum number of pages to free per reclaim */
-#define MIN_FREE_PAGES (CONFIG_ANDROID_SIMPLE_LMK_MINFREE * SZ_1M / PAGE_SIZE)
+/* Cap the reclaim batch on devices with at most 6 GiB of usable RAM. */
+#define LOW_RAM_LIMIT_PAGES (6UL * SZ_1G / PAGE_SIZE)
+#define LOW_RAM_MINFREE_MB 48U
 
 /* Kill up to this many victims per reclaim */
 #define MAX_VICTIMS 1024
@@ -37,6 +39,7 @@ static DECLARE_WAIT_QUEUE_HEAD(oom_waitq);
 static DECLARE_WAIT_QUEUE_HEAD(reaper_waitq);
 static DECLARE_COMPLETION(reclaim_done);
 static __cacheline_aligned_in_smp DEFINE_RWLOCK(mm_free_lock);
+static unsigned long min_free_pages __read_mostly;
 static int nr_victims;
 static bool reclaim_active;
 static atomic_t needs_reclaim = ATOMIC_INIT(0);
@@ -163,7 +166,7 @@ static unsigned long find_victims(int *vindex)
 		     sizeof(*victims), victim_cmp, victim_swap);
 
 		/* Stop when we are out of space or have enough pages found */
-		if (*vindex == MAX_VICTIMS || pages_found >= MIN_FREE_PAGES) {
+		if (*vindex == MAX_VICTIMS || pages_found >= min_free_pages) {
 			/* Zero out any remaining buckets we didn't touch */
 			if (i > min_adj)
 				memset(&task_bucket[min_adj], 0,
@@ -190,7 +193,7 @@ static int process_victims(int vlen)
 		struct task_struct *vtsk = victim->tsk;
 
 		/* The victim's mm lock is taken in find_victims; release it */
-		if (pages_found >= MIN_FREE_PAGES) {
+		if (pages_found >= min_free_pages) {
 			task_unlock(vtsk);
 		} else {
 			pages_found += victim->size;
@@ -231,7 +234,7 @@ static void scan_and_kill(void)
 	}
 
 	/* Minimize the number of victims if we found more pages than needed */
-	if (pages_found > MIN_FREE_PAGES) {
+	if (pages_found > min_free_pages) {
 		/* First round of processing to weed out unneeded victims */
 		nr_to_kill = process_victims(nr_found);
 
@@ -492,6 +495,15 @@ static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
 	struct task_struct *thread;
 
 	if (!atomic_cmpxchg(&init_done, 0, 1)) {
+		unsigned long ram_pages = READ_ONCE(totalram_pages);
+		unsigned int target_mb = CONFIG_ANDROID_SIMPLE_LMK_MINFREE;
+
+		if (ram_pages <= LOW_RAM_LIMIT_PAGES)
+			target_mb = min(target_mb, LOW_RAM_MINFREE_MB);
+		min_free_pages = target_mb * (SZ_1M / PAGE_SIZE);
+		pr_info("Usable RAM: %lu MiB, reclaim target: %u MiB\n",
+			ram_pages / (SZ_1M / PAGE_SIZE), target_mb);
+
 		thread = kthread_run(simple_lmk_reaper_thread, NULL,
 				     "simple_lmkd_reaper");
 		BUG_ON(IS_ERR(thread));
