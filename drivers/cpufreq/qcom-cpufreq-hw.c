@@ -776,6 +776,7 @@ static int qcom_get_related_cpus(int index, struct cpumask *m)
 		if (ret < 0)
 			continue;
 
+		of_node_put(args.np);
 		if (index == args.args[0])
 			cpumask_set_cpu(cpu, m);
 	}
@@ -862,19 +863,22 @@ static int qcom_cpu_resources_init(struct platform_device *pdev,
 	c->xo_rate = xo_rate;
 	c->cpu_hw_rate = cpu_hw_rate;
 
-	ret = qcom_cpufreq_hw_read_lut(pdev, c, index);
-	if (ret) {
-		dev_err(dev, "Domain-%d failed to read LUT\n", index);
-		return ret;
-	}
-
+	/* Defer before installing OPPs or publishing per-CPU pointers. */
 	if (of_find_property(dev->of_node, "interrupts", NULL)) {
 		c->dcvsh_irq = of_irq_get(dev->of_node, index);
+		if (c->dcvsh_irq == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
 		if (c->dcvsh_irq > 0) {
 			mutex_init(&c->dcvsh_lock);
 			INIT_DELAYED_WORK(&c->freq_poll_work,
 					limits_dcvsh_poll);
 		}
+	}
+
+	ret = qcom_cpufreq_hw_read_lut(pdev, c, index);
+	if (ret) {
+		dev_err(dev, "Domain-%d failed to read LUT\n", index);
+		return ret;
 	}
 
 	for_each_cpu(cpu_r, &c->related_cpus)
@@ -929,8 +933,10 @@ static int qcom_resources_init(struct platform_device *pdev)
 
 		ret = of_parse_phandle_with_args(cpu_np, "qcom,freq-domain",
 				"#freq-domain-cells", 0, &args);
+		of_node_put(cpu_np);
 		if (ret < 0)
 			return ret;
+		of_node_put(args.np);
 
 		ret = qcom_cpu_resources_init(pdev, cpu, args.args[0],
 					      args.args[1], xo_rate,
