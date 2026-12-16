@@ -470,15 +470,14 @@ static void qcom_cpufreq_ready(struct cpufreq_policy *policy)
 
 	struct cpufreq_qcom *c = qcom_freq_domain_map[cpu];
 
-	if (c->irq_dev)
-		irq_set_affinity_hint(c->dcvsh_irq, &c->related_cpus);
-	mutex_lock(&c->dcvsh_lock);
-	c->exited = true;
 	if (c->irq_dev) {
+		irq_set_affinity_hint(c->dcvsh_irq, &c->related_cpus);
+		mutex_lock(&c->dcvsh_lock);
+		c->exited = true;
 		c->lmh_state = LMH_ARMED;
 		enable_irq(c->dcvsh_irq);
+		mutex_unlock(&c->dcvsh_lock);
 	}
-	mutex_unlock(&c->dcvsh_lock);
 
 	if (c->cdev)
 		return;
