@@ -325,18 +325,17 @@ qcom_cpufreq_hw_target_index(struct cpufreq_policy *policy,
 {
 	struct cpufreq_qcom *c = policy->driver_data;
 	unsigned long flags;
-	unsigned long freq = policy->freq_table[index].frequency;
 
 	if (c->skip_data.skip && index == c->skip_data.high_temp_index) {
 		spin_lock_irqsave(&c->skip_data.lock, flags);
-		writel_relaxed(c->skip_data.final_index,
-			       c->reg_bases[REG_PERF_STATE]);
-		fie_rate_set(policy->cpu, freq); /* Added for FIE */
+		index = c->skip_data.final_index;
+		writel_relaxed(index, c->reg_bases[REG_PERF_STATE]);
+		fie_rate_set(policy->cpu, c->table[index].driver_data);
 		spin_unlock_irqrestore(&c->skip_data.lock, flags);
 	} else {
 		local_irq_save(flags);
 		writel_relaxed(index, c->reg_bases[REG_PERF_STATE]);
-		fie_rate_set(policy->cpu, freq); /* Added for FIE */
+		fie_rate_set(policy->cpu, c->table[index].driver_data);
 		local_irq_restore(flags);
 	}
 
@@ -682,7 +681,9 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 				c->table[i].flags = CPUFREQ_BOOST_FREQ;
 
 			if (core_count != c->max_cores) {
-				if (core_count == (c->max_cores - 1)) {
+				if (core_count == c->max_cores - 1 && i &&
+				    i + 1 < lut_max_entries &&
+				    c->table[i - 1].driver_data != cur_freq) {
 					c->skip_data.skip = true;
 					c->skip_data.high_temp_index = i;
 					c->skip_data.freq = cur_freq;
@@ -690,10 +691,10 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 					c->skip_data.final_index = i + 1;
 					c->skip_data.low_temp_index = i + 1;
 					c->skip_data.prev_freq =
-							c->table[i-1].frequency;
+						c->table[i - 1].driver_data;
 					c->skip_data.prev_index = i - 1;
 					c->skip_data.prev_cc = prev_cc;
-				} else {
+				} else if (core_count != c->max_cores - 1) {
 					cur_freq = CPUFREQ_ENTRY_INVALID;
 					c->table[i].flags = CPUFREQ_BOOST_FREQ;
 				}
