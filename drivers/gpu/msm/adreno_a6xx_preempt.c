@@ -4,6 +4,8 @@
  * Copyright (c) 2022-2023, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/bitfield.h>
+
 #include "adreno.h"
 #include "adreno_a6xx.h"
 #include "adreno_pm4types.h"
@@ -563,8 +565,9 @@ unsigned int a6xx_preemption_pre_ibsubmit(
 			*cmds++ = cp_type7_packet(CP_SET_AMBLE, 3);
 			*cmds++ = lower_32_bits(kmd_postamble_addr);
 			*cmds++ = upper_32_bits(kmd_postamble_addr);
-			*cmds++ = ((CP_KMD_AMBLE_TYPE << 20) | GENMASK(22, 20))
-			| (adreno_dev->preempt.postamble_len | GENMASK(19, 0));
+			*cmds++ = FIELD_PREP(GENMASK(21, 20), CP_KMD_AMBLE_TYPE) |
+				FIELD_PREP(GENMASK(19, 0),
+					adreno_dev->preempt.postamble_len);
 		}
 	}
 
@@ -594,6 +597,28 @@ unsigned int a6xx_preemption_post_ibsubmit(struct adreno_device *adreno_dev,
 	return (unsigned int) (cmds - cmds_orig);
 }
 
+static void a6xx_build_postamble(struct adreno_device *adreno_dev)
+{
+	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
+	u32 *postamble = device->scratch.hostptr + SCRATCH_POSTAMBLE_OFFSET;
+	u32 count = 0;
+
+	postamble[count++] = cp_type7_packet(CP_REG_RMW, 3);
+	postamble[count++] = A6XX_RBBM_PERFCTR_SRAM_INIT_CMD;
+	postamble[count++] = 0x0;
+	postamble[count++] = 0x1;
+
+	postamble[count++] = cp_type7_packet(CP_WAIT_REG_MEM, 6);
+	postamble[count++] = 0x3;
+	postamble[count++] = A6XX_RBBM_PERFCTR_SRAM_INIT_STATUS;
+	postamble[count++] = 0x0;
+	postamble[count++] = 0x1;
+	postamble[count++] = 0x1;
+	postamble[count++] = 0x0;
+
+	adreno_dev->preempt.postamble_len = count;
+}
+
 void a6xx_preemption_start(struct adreno_device *adreno_dev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
@@ -603,6 +628,9 @@ void a6xx_preemption_start(struct adreno_device *adreno_dev)
 
 	if (!adreno_is_preemption_enabled(adreno_dev))
 		return;
+
+	/* First open clears the device scratch buffer after probe. */
+	a6xx_build_postamble(adreno_dev);
 
 	/* Force the state to be clear */
 	adreno_set_preempt_state(adreno_dev, ADRENO_PREEMPT_NONE);
@@ -788,33 +816,6 @@ int a6xx_preemption_init(struct adreno_device *adreno_dev)
 			goto err;
 	}
 
-	/*
-	 * First 28 dwords of the device scratch buffer are used to store
-	 * shadow rb data. Reserve 11 dwords in the device scratch buffer
-	 * from SCRATCH_POSTAMBLE_OFFSET for KMD postamble pm4 packets.
-	 * This should be in *device->scratch* so that userspace cannot
-	 * access it.
-	 */
-	if (!adreno_dev->perfcounter) {
-		u32 *postamble = device->scratch.hostptr +
-				SCRATCH_POSTAMBLE_OFFSET;
-		u32 count = 0;
-
-		postamble[count++] = cp_type7_packet(CP_REG_RMW, 3);
-		postamble[count++] = A6XX_RBBM_PERFCTR_SRAM_INIT_CMD;
-		postamble[count++] = 0x0;
-		postamble[count++] = 0x1;
-
-		postamble[count++] = cp_type7_packet(CP_WAIT_REG_MEM, 6);
-		postamble[count++] = 0x3;
-		postamble[count++] = A6XX_RBBM_PERFCTR_SRAM_INIT_STATUS;
-		postamble[count++] = 0x0;
-		postamble[count++] = 0x1;
-		postamble[count++] = 0x1;
-		postamble[count++] = 0x0;
-
-		preempt->postamble_len = count;
-	}
 
 	ret = a6xx_preemption_iommu_init(adreno_dev);
 
