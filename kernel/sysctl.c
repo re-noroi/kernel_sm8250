@@ -1415,8 +1415,9 @@ static struct ctl_table kern_table[] = {
 	{ }
 };
 
-int vm_kcompressd = 24;
+#ifdef CONFIG_SWAP
 static int SYSCTL_KCOMPRESS_FIFO_SIZE = KCOMPRESS_FIFO_SIZE;
+#endif
 
 static struct ctl_table vm_table[] = {
 	{
@@ -1552,6 +1553,7 @@ static struct ctl_table vm_table[] = {
 		.extra1         = &zero,
 		.extra2         = &one,
 	},
+#ifdef CONFIG_SWAP
 	{
 		.procname		= "kcompressd",
 		.data			= &vm_kcompressd,
@@ -1561,6 +1563,7 @@ static struct ctl_table vm_table[] = {
 		.extra1			= &zero,
 		.extra2			= &SYSCTL_KCOMPRESS_FIFO_SIZE,
 	},
+#endif
 #ifdef CONFIG_HUGETLB_PAGE
 	{
 		.procname	= "nr_hugepages",

@@ -13,6 +13,7 @@
 
 #include <linux/mm.h>
 #include <linux/kernel_stat.h>
+#include <linux/kthread.h>
 #include <linux/gfp.h>
 #include <linux/pagemap.h>
 #include <linux/swap.h>
@@ -243,6 +244,8 @@ bad_bmap:
 	goto out;
 }
 
+int vm_kcompressd __read_mostly = 24;
+
 static void do_swapout(struct page *page)
 {
 	struct writeback_control wbc = {
@@ -335,22 +338,78 @@ out:
 	return ret;
 }
 
-int kcompressd(void *p)
+static void kcompressd_drain(pg_data_t *pgdat)
 {
-	pg_data_t *pgdat = (pg_data_t *)p;
 	struct page *page;
 
+	while (kfifo_out_spinlocked(&pgdat->kcompress_fifo, &page, 1,
+				    &pgdat->kcompress_fifo_lock))
+		do_swapout(page);
+}
+
+static int kcompressd(void *data)
+{
+	pg_data_t *pgdat = data;
+
 	current->flags |= PF_MEMALLOC | PF_KSWAPD;
-
-	while (!kthread_should_stop()) {
+	for (;;) {
 		wait_event_interruptible(pgdat->kcompressd_wait,
+				kthread_should_stop() ||
 				!kfifo_is_empty(&pgdat->kcompress_fifo));
-
-		while (kfifo_out_locked(&pgdat->kcompress_fifo,
-				&page, 1, &pgdat->kcompress_fifo_lock))
-			do_swapout(page);
+		kcompressd_drain(pgdat);
+		if (kthread_should_stop())
+			return 0;
 	}
-	return 0;
+}
+
+void kcompressd_run(int nid)
+{
+	pg_data_t *pgdat = NODE_DATA(nid);
+	struct task_struct *worker;
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_ZRAM))
+		return;
+
+	ret = kfifo_alloc(&pgdat->kcompress_fifo, KCOMPRESS_FIFO_SIZE,
+			  GFP_KERNEL);
+	if (ret)
+		goto fail;
+
+	worker = kthread_create_on_node(kcompressd, pgdat, nid,
+					"kcompressd%d", nid);
+	if (IS_ERR(worker)) {
+		ret = PTR_ERR(worker);
+		kfifo_free(&pgdat->kcompress_fifo);
+		goto fail;
+	}
+
+	wake_up_process(worker);
+	spin_lock_irq(&pgdat->kcompress_fifo_lock);
+	pgdat->kcompressd = worker;
+	spin_unlock_irq(&pgdat->kcompress_fifo_lock);
+	return;
+fail:
+	pr_warn("kcompressd%d: setup failed (%d), using synchronous swapout\n",
+		nid, ret);
+}
+
+void kcompressd_stop(int nid)
+{
+	pg_data_t *pgdat = NODE_DATA(nid);
+	struct task_struct *worker;
+
+	spin_lock_irq(&pgdat->kcompress_fifo_lock);
+	worker = pgdat->kcompressd;
+	pgdat->kcompressd = NULL;
+	spin_unlock_irq(&pgdat->kcompress_fifo_lock);
+	if (!worker)
+		return;
+
+	kthread_stop(worker);
+	/* A stop before the first scheduling opportunity skips threadfn. */
+	kcompressd_drain(pgdat);
+	kfifo_free(&pgdat->kcompress_fifo);
 }
 
 static inline void count_swpout_vm_event(struct page *page)
