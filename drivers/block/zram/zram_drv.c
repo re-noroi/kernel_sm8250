@@ -2626,6 +2626,7 @@ static int zram_add(void)
 
 	zram->disk->major = zram_major;
 	zram->disk->first_minor = device_id;
+	zram->disk->flags |= GENHD_FL_COMPRESSED_RAM;
 	zram->disk->fops = &zram_devops;
 	zram->disk->queue = queue;
 	zram->disk->private_data = zram;

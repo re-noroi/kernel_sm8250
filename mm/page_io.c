@@ -267,44 +267,44 @@ static void do_swapout(struct page *page)
 static bool kcompressd_store(struct page *page)
 {
 	pg_data_t *pgdat = NODE_DATA(page_to_nid(page));
-	unsigned int ret, sysctl_kcompressd_val = vm_kcompressd;
+	unsigned int limit = READ_ONCE(vm_kcompressd);
 	struct page *head = NULL;
 	struct swap_info_struct *sis;
 	unsigned long flags;
+	unsigned int depth;
+	bool queued = false;
 
-	if (!current_is_kswapd())
+	if (!current_is_kswapd() || !limit || !PageAnon(page))
 		return false;
 
-	if (!sysctl_kcompressd_val || unlikely(!pgdat->kcompressd))
-		return false;
-
-	if (!PageAnon(page))
-		return false;
-
+	/* BIO-based zram does not advertise SWP_SYNCHRONOUS_IO. */
 	sis = page_swap_info(page);
-	if (data_race(sis->flags & SWP_SYNCHRONOUS_IO)) {
-		spin_lock_irqsave(&pgdat->kcompress_fifo_lock, flags);
-		if (kfifo_len(&pgdat->kcompress_fifo) >= sysctl_kcompressd_val * sizeof(page) &&
-				unlikely(!kfifo_out(&pgdat->kcompress_fifo, &head, sizeof(page))))
-			head = NULL;
-		spin_unlock_irqrestore(&pgdat->kcompress_fifo_lock, flags);
-	}
-
-	get_page(page);
+	if (!(READ_ONCE(sis->flags) & SWP_BLKDEV) ||
+	    !(READ_ONCE(sis->bdev->bd_disk->flags) & GENHD_FL_COMPRESSED_RAM))
+		return false;
 
 	spin_lock_irqsave(&pgdat->kcompress_fifo_lock, flags);
-	ret = kfifo_in(&pgdat->kcompress_fifo, &page, sizeof(page));
+	if (unlikely(!pgdat->kcompressd))
+		goto out;
+
+	/* Let an existing backlog drain after a runtime limit reduction. */
+	depth = kfifo_len(&pgdat->kcompress_fifo);
+	if (depth > limit)
+		goto out;
+	if (depth == limit && !kfifo_get(&pgdat->kcompress_fifo, &head))
+		goto out;
+
+	queued = kfifo_put(&pgdat->kcompress_fifo, page);
+	if (queued)
+		get_page(page);
+out:
 	spin_unlock_irqrestore(&pgdat->kcompress_fifo_lock, flags);
-
-	if (likely(ret))
+	if (queued)
 		wake_up_interruptible(&pgdat->kcompressd_wait);
-	else
-		put_page(page);
-
 	if (head)
 		do_swapout(head);
 
-	return ret;
+	return queued;
 }
 
 /*
@@ -347,7 +347,7 @@ int kcompressd(void *p)
 				!kfifo_is_empty(&pgdat->kcompress_fifo));
 
 		while (kfifo_out_locked(&pgdat->kcompress_fifo,
-				&page, sizeof(page), &pgdat->kcompress_fifo_lock))
+				&page, 1, &pgdat->kcompress_fifo_lock))
 			do_swapout(page);
 	}
 	return 0;

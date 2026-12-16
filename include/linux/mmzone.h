@@ -706,7 +706,7 @@ typedef struct pglist_data {
 #define KCOMPRESS_FIFO_SIZE 256
 	wait_queue_head_t kcompressd_wait;
 	struct task_struct *kcompressd;
-	struct kfifo kcompress_fifo;
+	DECLARE_KFIFO_PTR(kcompress_fifo, struct page *);
 	spinlock_t kcompress_fifo_lock;
 
 #ifdef CONFIG_COMPACTION
