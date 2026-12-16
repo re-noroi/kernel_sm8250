@@ -3,6 +3,7 @@
  * Copyright (C) 2024-2025 Sultan Alsawaf <sultan@kerneltoast.com>.
  */
 
+#include <linux/cpu.h>
 #include <linux/cpufreq.h>
 #include <linux/fie.h>
 #include <linux/perf_event.h>
@@ -1119,6 +1120,29 @@ static struct notifier_block fie_reboot_nb = {
 	.priority = INT_MAX
 };
 
+static void fie_report_sources(void)
+{
+	cpumask_t amu = CPU_MASK_NONE, pmu = CPU_MASK_NONE;
+	cpumask_t fallback = CPU_MASK_NONE;
+	int cpu;
+
+	/* Snapshot the online CPUs before sampling can rotate cur_ptr. */
+	cpus_read_lock();
+	for_each_online_cpu(cpu) {
+		if (!per_cpu(cpu_pmu_evs, cpu).cur_ptr[0])
+			cpumask_set_cpu(cpu, &fallback);
+		else if (per_cpu(cpu_has_amu, cpu))
+			cpumask_set_cpu(cpu, &amu);
+		else
+			cpumask_set_cpu(cpu, &pmu);
+	}
+	cpus_read_unlock();
+
+	pr_info("FIE: online CPUs: AMU=[%*pbl] PMU=[%*pbl] fallback=[%*pbl]\n",
+		cpumask_pr_args(&amu), cpumask_pr_args(&pmu),
+		cpumask_pr_args(&fallback));
+}
+
 /* Register after CPUFreq so its policies exist on every hotplug startup. */
 static int fie_start_locked(void)
 {
@@ -1130,8 +1154,8 @@ static int fie_start_locked(void)
 	if (cpuhp_state < 0)
 		return cpuhp_state;
 
+	fie_report_sources();
 	static_branch_enable(&fie_ready);
-	pr_info("FIE: Frequency Invariance Engine initialized\n");
 	return 0;
 }
 
