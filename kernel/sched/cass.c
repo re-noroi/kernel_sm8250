@@ -435,9 +435,11 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		    !cass_prime_cpu(curr) &&
 		    (latency_sensitive ||
 		     uc_min <= arch_scale_min_freq_capacity(cpu))) {
-			if (!has_idle)
+			if (!has_idle) {
 				best = NULL;
-			has_idle = true;
+				nr_cands = 1;
+				has_idle = true;
+			}
 		} else if (has_idle) {
 			continue;
 		}
