@@ -1516,7 +1516,12 @@ static int adreno_probe(struct platform_device *pdev)
 
 	adreno_sysfs_init(adreno_dev);
 
-	kgsl_pwrscale_init(&pdev->dev, CONFIG_QCOM_ADRENO_DEFAULT_GOVERNOR);
+	status = kgsl_pwrscale_init(&pdev->dev,
+			CONFIG_QCOM_ADRENO_DEFAULT_GOVERNOR);
+	if (status) {
+		dev_warn(&pdev->dev, "GPU power scaling disabled: %d\n", status);
+		status = 0;
+	}
 
 	/* Get the system cache slice descriptor for GPU */
 	adreno_dev->gpu_llc_slice = adreno_llc_getd(LLCC_GPU);
@@ -1583,6 +1588,9 @@ static int adreno_remove(struct platform_device *pdev)
 	device = KGSL_DEVICE(adreno_dev);
 	gpudev = ADRENO_GPU_DEVICE(adreno_dev);
 
+	/* Drain power sampling before releasing GPU resources. */
+	kgsl_pwrscale_close(device);
+
 	if (gpudev->remove != NULL)
 		gpudev->remove(adreno_dev);
 
@@ -1596,8 +1604,6 @@ static int adreno_remove(struct platform_device *pdev)
 	/* Release the system cache slice descriptor */
 	adreno_llc_putd(adreno_dev->gpu_llc_slice);
 	adreno_llc_putd(adreno_dev->gpuhtw_llc_slice);
-
-	kgsl_pwrscale_close(device);
 
 	adreno_dispatcher_close(adreno_dev);
 	adreno_ringbuffer_close(adreno_dev);

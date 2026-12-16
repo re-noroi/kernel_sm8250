@@ -6,6 +6,7 @@
 #ifndef __KGSL_PWRSCALE_H
 #define __KGSL_PWRSCALE_H
 
+#include <linux/hrtimer.h>
 #include <linux/msm_adreno_devfreq.h>
 #include "kgsl_pwrctrl.h"
 
@@ -56,6 +57,8 @@ struct kgsl_pwr_history {
  * @on_time - Timestamp when gpu busy begins
  * @freq_change_time - Timestamp of last freq change
  * @nh - Notifier for the partner devfreq bus device
+ * @midframe_timer - Sample long frames without waiting for retirement
+ * @midframe_work - Evaluate midframe load under the device mutex
  * @devfreq_wq - Main devfreq workqueue
  * @devfreq_suspend_ws - Pass device suspension to devfreq
  * @devfreq_resume_ws - Pass device resume to devfreq
@@ -82,6 +85,8 @@ struct kgsl_pwrscale {
 	s64 on_time;
 	s64 freq_change_time;
 	struct srcu_notifier_head nh;
+	struct hrtimer midframe_timer;
+	struct work_struct midframe_work;
 	struct workqueue_struct *devfreq_wq;
 	struct work_struct devfreq_suspend_ws;
 	struct work_struct devfreq_resume_ws;
@@ -120,7 +125,7 @@ int kgsl_busmon_get_dev_status(struct device *dev,
 int kgsl_busmon_get_cur_freq(struct device *dev, unsigned long *freq);
 
 #define KGSL_PWRSCALE_INIT(_priv_data) { \
-	.enabled = true, \
+	.enabled = false, \
 	.gpu_profile = { \
 		.private_data = _priv_data, \
 		.profile = { \

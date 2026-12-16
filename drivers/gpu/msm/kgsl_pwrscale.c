@@ -12,17 +12,6 @@
 #include "kgsl_pwrscale.h"
 #include "kgsl_trace.h"
 
-/**
- * struct kgsl_midframe_info - midframe power stats sampling info
- * @timer - midframe sampling timer
- * @timer_check_ws - Updates powerstats on midframe expiry
- * @device - pointer to kgsl_device
- */
-static struct kgsl_midframe_info {
-	struct hrtimer timer;
-	struct work_struct timer_check_ws;
-	struct kgsl_device *device;
-} *kgsl_midframe = NULL;
 
 static void do_devfreq_suspend(struct work_struct *work);
 static void do_devfreq_resume(struct work_struct *work);
@@ -164,33 +153,29 @@ EXPORT_SYMBOL(kgsl_pwrscale_update);
 
 void kgsl_pwrscale_midframe_timer_restart(struct kgsl_device *device)
 {
-	if (kgsl_midframe) {
-		WARN_ON(!mutex_is_locked(&device->mutex));
+	if (!device->pwrscale.enabled)
+		return;
 
-		/* If the timer is already running, stop it */
-		if (hrtimer_active(&kgsl_midframe->timer))
-			hrtimer_cancel(
-				&kgsl_midframe->timer);
-
-		hrtimer_start(&kgsl_midframe->timer,
-				ns_to_ktime(KGSL_GOVERNOR_CALL_INTERVAL
-					* NSEC_PER_USEC), HRTIMER_MODE_REL);
-	}
+	WARN_ON(!mutex_is_locked(&device->mutex));
+	hrtimer_start(&device->pwrscale.midframe_timer,
+			ns_to_ktime(KGSL_GOVERNOR_CALL_INTERVAL * NSEC_PER_USEC),
+			HRTIMER_MODE_REL);
 }
 EXPORT_SYMBOL(kgsl_pwrscale_midframe_timer_restart);
 
 void kgsl_pwrscale_midframe_timer_cancel(struct kgsl_device *device)
 {
-	if (kgsl_midframe) {
+	if (device->pwrscale.devfreq_wq) {
 		WARN_ON(!mutex_is_locked(&device->mutex));
-		hrtimer_cancel(&kgsl_midframe->timer);
+		hrtimer_cancel(&device->pwrscale.midframe_timer);
 	}
 }
 EXPORT_SYMBOL(kgsl_pwrscale_midframe_timer_cancel);
 
 static void kgsl_pwrscale_midframe_timer_check(struct work_struct *work)
 {
-	struct kgsl_device *device = kgsl_midframe->device;
+	struct kgsl_device *device = container_of(work, struct kgsl_device,
+			pwrscale.midframe_work);
 
 	mutex_lock(&device->mutex);
 	if (device->state == KGSL_STATE_ACTIVE)
@@ -200,10 +185,10 @@ static void kgsl_pwrscale_midframe_timer_check(struct work_struct *work)
 
 static enum hrtimer_restart kgsl_pwrscale_midframe_timer(struct hrtimer *timer)
 {
-	struct kgsl_device *device = kgsl_midframe->device;
+	struct kgsl_pwrscale *pwrscale = container_of(timer,
+			struct kgsl_pwrscale, midframe_timer);
 
-	queue_work(device->pwrscale.devfreq_wq,
-			&kgsl_midframe->timer_check_ws);
+	queue_work(pwrscale->devfreq_wq, &pwrscale->midframe_work);
 
 	return HRTIMER_NORESTART;
 }
@@ -222,10 +207,11 @@ void kgsl_pwrscale_disable(struct kgsl_device *device, bool turbo)
 	if (WARN_ON(!mutex_is_locked(&device->mutex)))
 		return;
 
-	if (device->pwrscale.devfreqptr)
+	device->pwrscale.enabled = false;
+	kgsl_pwrscale_midframe_timer_cancel(device);
+	if (device->pwrscale.devfreq_wq)
 		queue_work(device->pwrscale.devfreq_wq,
 			&device->pwrscale.devfreq_suspend_ws);
-	device->pwrscale.enabled = false;
 	if (turbo)
 		kgsl_pwrctrl_pwrlevel_change(device, KGSL_PWRLEVEL_TURBO);
 }
@@ -243,7 +229,7 @@ void kgsl_pwrscale_enable(struct kgsl_device *device)
 	if (WARN_ON(!mutex_is_locked(&device->mutex)))
 		return;
 
-	if (device->pwrscale.devfreqptr) {
+	if (device->pwrscale.devfreq_wq) {
 		queue_work(device->pwrscale.devfreq_wq,
 			&device->pwrscale.devfreq_resume_ws);
 		device->pwrscale.enabled = true;
@@ -687,6 +673,7 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 	struct kgsl_pwrctrl *pwr;
 	struct devfreq *devfreq;
 	struct devfreq *bus_devfreq = NULL;
+	struct workqueue_struct *wq;
 	struct msm_adreno_extended_profile *gpu_profile;
 	struct devfreq_dev_profile *profile;
 	struct devfreq_msm_adreno_tz_data *data;
@@ -702,9 +689,23 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 	gpu_profile = &pwrscale->gpu_profile;
 	profile = &pwrscale->gpu_profile.profile;
 
-	pwr->nb.notifier_call = opp_notify;
+	wq = create_freezable_workqueue("kgsl_devfreq_wq");
+	if (!wq)
+		return -ENOMEM;
 
-	dev_pm_opp_register_notifier(dev, &pwr->nb);
+	INIT_WORK(&pwrscale->devfreq_suspend_ws, do_devfreq_suspend);
+	INIT_WORK(&pwrscale->devfreq_resume_ws, do_devfreq_resume);
+	INIT_WORK(&pwrscale->devfreq_notify_ws, do_devfreq_notify);
+	INIT_WORK(&pwrscale->midframe_work, kgsl_pwrscale_midframe_timer_check);
+	hrtimer_init(&pwrscale->midframe_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	pwrscale->midframe_timer.function = kgsl_pwrscale_midframe_timer;
+
+	pwr->nb.notifier_call = opp_notify;
+	ret = dev_pm_opp_register_notifier(dev, &pwr->nb);
+	if (ret) {
+		destroy_workqueue(wq);
+		return ret;
+	}
 
 	srcu_init_notifier_head(&pwrscale->nh);
 
@@ -739,27 +740,6 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 			pwrscale->ctxt_aware_busy_penalty;
 	}
 
-	/*
-	 * Always enable the midframe timer rather than keying off
-	 * qcom,enable-midframe-timer, which kona does not set. With
-	 * kgsl_midframe NULL, kgsl_pwrscale_midframe_timer_restart() is a no-op
-	 * and the governor is driven purely by drawobj retire notifications, so
-	 * a single long frame - a scene transition, a shader stall - produces no
-	 * retires and gets no DCVS evaluation at all for its whole duration. The
-	 * hrtimer guarantees a kgsl_pwrscale_update() every
-	 * KGSL_GOVERNOR_CALL_INTERVAL while the device is ACTIVE. It only lets
-	 * DCVS observe load sooner; it does not force a power level.
-	 */
-	kgsl_midframe = kzalloc(sizeof(struct kgsl_midframe_info), GFP_KERNEL);
-	if (kgsl_midframe) {
-		hrtimer_init(&kgsl_midframe->timer,
-				CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-		kgsl_midframe->timer.function =
-				kgsl_pwrscale_midframe_timer;
-		kgsl_midframe->device = device;
-	} else
-		dev_err(device->dev,
-			     "Failed to enable-midframe-timer feature\n");
 
 	/*
 	 * If there is a separate GX power rail, allow
@@ -786,7 +766,9 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 	devfreq = devfreq_add_device(dev, &pwrscale->gpu_profile.profile,
 			governor, pwrscale->gpu_profile.private_data);
 	if (IS_ERR(devfreq)) {
-		device->pwrscale.enabled = false;
+		dev_pm_opp_unregister_notifier(dev, &pwr->nb);
+		srcu_cleanup_notifier_head(&pwrscale->nh);
+		destroy_workqueue(wq);
 		return PTR_ERR(devfreq);
 	}
 
@@ -814,11 +796,14 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 		 * This is need to ensure freq_table specified in bus_profile
 		 * above matches OPP table.
 		 */
-		kgsl_pwrctrl_disable_unused_opp(device, device->busmondev);
-		if (!ret)
+		if (!ret) {
+			kgsl_pwrctrl_disable_unused_opp(device, device->busmondev);
 			bus_devfreq = devfreq_add_device(device->busmondev,
 				&pwrscale->bus_profile.profile, "gpubw_mon",
 				NULL);
+			if (IS_ERR_OR_NULL(bus_devfreq))
+				dev_pm_opp_of_remove_table(device->busmondev);
+		}
 
 		if (IS_ERR_OR_NULL(bus_devfreq))
 			dev_err(device->dev, "Bus scaling not enabled\n");
@@ -829,13 +814,8 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 	ret = sysfs_create_link(&device->dev->kobj,
 			&devfreq->dev.kobj, "devfreq");
 
-	pwrscale->devfreq_wq = create_freezable_workqueue("kgsl_devfreq_wq");
-	INIT_WORK(&pwrscale->devfreq_suspend_ws, do_devfreq_suspend);
-	INIT_WORK(&pwrscale->devfreq_resume_ws, do_devfreq_resume);
-	INIT_WORK(&pwrscale->devfreq_notify_ws, do_devfreq_notify);
-	if (kgsl_midframe)
-		INIT_WORK(&kgsl_midframe->timer_check_ws,
-				kgsl_pwrscale_midframe_timer_check);
+	if (ret)
+		dev_warn(device->dev, "Failed to link devfreq: %d\n", ret);
 
 	pwrscale->next_governor_call = ktime_add_us(ktime_get(),
 			KGSL_GOVERNOR_CALL_INTERVAL);
@@ -856,6 +836,10 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
 			 &pwrscale->devfreqptr->dev.kobj,
 			"available_governors", "gpu_available_governor");
 
+	mutex_lock(&device->mutex);
+	pwrscale->devfreq_wq = wq;
+	pwrscale->enabled = true;
+	mutex_unlock(&device->mutex);
 	return 0;
 }
 EXPORT_SYMBOL(kgsl_pwrscale_init);
@@ -864,32 +848,47 @@ EXPORT_SYMBOL(kgsl_pwrscale_init);
  * kgsl_pwrscale_close - clean up pwrscale
  * @device: the device
  *
- * This function should be called with the device mutex locked.
+ * Called without the device mutex: outstanding work may need it.
  */
 void kgsl_pwrscale_close(struct kgsl_device *device)
 {
+	struct kgsl_pwrscale *pwrscale = &device->pwrscale;
+	struct workqueue_struct *wq;
 	int i;
-	struct kgsl_pwrscale *pwrscale;
-	struct kgsl_pwrctrl *pwr;
 
-	pwr = &device->pwrctrl;
-	pwrscale = &device->pwrscale;
-	if (!pwrscale->devfreqptr)
+	mutex_lock(&device->mutex);
+	wq = pwrscale->devfreq_wq;
+	if (!wq) {
+		mutex_unlock(&device->mutex);
 		return;
+	}
+	pwrscale->enabled = false;
+	kgsl_pwrscale_midframe_timer_cancel(device);
+	pwrscale->devfreq_wq = NULL;
+	mutex_unlock(&device->mutex);
+
+	destroy_workqueue(wq);
 	if (pwrscale->cooling_dev)
 		devfreq_cooling_unregister(pwrscale->cooling_dev);
-
-	kgsl_pwrscale_midframe_timer_cancel(device);
-	flush_workqueue(pwrscale->devfreq_wq);
-	destroy_workqueue(pwrscale->devfreq_wq);
-	devfreq_remove_device(device->pwrscale.devfreqptr);
-	kfree(kgsl_midframe);
-	kgsl_midframe = NULL;
-	device->pwrscale.devfreqptr = NULL;
-	srcu_cleanup_notifier_head(&device->pwrscale.nh);
-	dev_pm_opp_unregister_notifier(&device->pdev->dev, &pwr->nb);
-	for (i = 0; i < KGSL_PWREVENT_MAX; i++)
+	dev_pm_opp_unregister_notifier(&device->pdev->dev, &device->pwrctrl.nb);
+	sysfs_remove_link(&device->dev->kobj, "devfreq");
+	if (device->gpu_sysfs_kobj) {
+		sysfs_remove_link(device->gpu_sysfs_kobj, "gpu_governor");
+		sysfs_remove_link(device->gpu_sysfs_kobj, "gpu_available_governor");
+	}
+	/* The GPU governor drains its partner work before the bus goes away. */
+	devfreq_remove_device(pwrscale->devfreqptr);
+	pwrscale->devfreqptr = NULL;
+	if (pwrscale->gpu_profile.bus_devfreq) {
+		devfreq_remove_device(pwrscale->gpu_profile.bus_devfreq);
+		pwrscale->gpu_profile.bus_devfreq = NULL;
+		dev_pm_opp_of_remove_table(device->busmondev);
+	}
+	srcu_cleanup_notifier_head(&pwrscale->nh);
+	for (i = 0; i < KGSL_PWREVENT_MAX; i++) {
 		kfree(pwrscale->history[i].events);
+		pwrscale->history[i].events = NULL;
+	}
 }
 EXPORT_SYMBOL(kgsl_pwrscale_close);
 
