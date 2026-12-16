@@ -203,15 +203,12 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 		goto done;
 
 	/*
-	 * Burst-wake protection: PELT utilization lags behind reality during
-	 * burst wakes. If a CPU has a significantly higher runqueue depth
-	 * (e.g., a gap of 2 or more tasks), penalize it to prevent pile-ups.
+	 * PELT lags burst wakes. Rank queues in two-task bands so a gap of
+	 * two always matters, without a pairwise threshold that can cycle
+	 * when utilization breaks ties between adjacent depths.
 	 */
-	if (a->nr_running >= b->nr_running + 2) {
-		res = -1;
-		goto done;
-	} else if (b->nr_running >= a->nr_running + 2) {
-		res = 1;
+	if (a->nr_running / 2 != b->nr_running / 2) {
+		res = a->nr_running < b->nr_running ? 1 : -1;
 		goto done;
 	}
 
