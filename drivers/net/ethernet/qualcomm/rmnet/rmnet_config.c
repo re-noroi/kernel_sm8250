@@ -480,11 +480,13 @@ struct rtnl_link_ops rmnet_link_ops __read_mostly = {
 	.fill_info	= rmnet_fill_info,
 };
 
-/* Needs either rcu_read_lock() or rtnl lock */
+/* Readers hold RTNL or an RCU read lock, including RCU-bh. */
 struct rmnet_port *rmnet_get_port(struct net_device *real_dev)
 {
 	if (rmnet_is_real_dev_registered(real_dev))
-		return rcu_dereference_rtnl(real_dev->rx_handler_data);
+		return rcu_dereference_check(real_dev->rx_handler_data,
+					     lockdep_rtnl_is_held() ||
+					     rcu_read_lock_any_held());
 	else
 		return NULL;
 }
@@ -572,7 +574,9 @@ void *rmnet_get_qos_pt(struct net_device *dev)
 
 	if (dev) {
 		priv = netdev_priv(dev);
-		return rcu_dereference(priv->qos_info);
+		return rcu_dereference_check(priv->qos_info,
+					     lockdep_rtnl_is_held() ||
+					     rcu_read_lock_any_held());
 	}
 
 	return NULL;
