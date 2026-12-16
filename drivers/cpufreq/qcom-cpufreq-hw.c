@@ -107,6 +107,7 @@ struct cpufreq_counter {
 };
 
 struct cpufreq_cooling_cdev {
+	struct cpufreq_cooling_cdev *next;
 	int cpu_id;
 	bool cpu_cooling_state;
 	struct thermal_cooling_device *cdev;
@@ -1055,14 +1056,19 @@ static int cpufreq_hw_register_cooling_device(struct platform_device *pdev)
 	for_each_available_child_of_node(np, cpu_np) {
 		cpu_cdev = devm_kzalloc(&pdev->dev, sizeof(*cpu_cdev),
 				GFP_KERNEL);
-		if (!cpu_cdev)
+		if (!cpu_cdev) {
+			of_node_put(cpu_np);
 			return -ENOMEM;
+		}
 		cpu_cdev->cpu_id = -1;
 		cpu_cdev->cpu_cooling_state = false;
 		cpu_cdev->cdev = NULL;
 		cpu_cdev->np = cpu_np;
 
 		phandle = of_parse_phandle(cpu_np, "qcom,cooling-cpu", 0);
+		if (!phandle)
+			continue;
+
 		for_each_possible_cpu(cpu) {
 			policy = cpufreq_cpu_get_raw(cpu);
 			if (!policy)
@@ -1088,11 +1094,14 @@ static int cpufreq_hw_register_cooling_device(struct platform_device *pdev)
 						c->skip_data.high_temp_index;
 					break;
 				}
+				cpu_cdev->next = platform_get_drvdata(pdev);
+				platform_set_drvdata(pdev, cpu_cdev);
 				pr_info("CPUFREQ-HW cooling device %d %s\n",
-						cpu, cdev_name);
+					cpu, cdev_name);
 				break;
 			}
 		}
+		of_node_put(phandle);
 	}
 
 	return 0;
@@ -1141,6 +1150,15 @@ static const struct of_device_id qcom_cpufreq_hw_match[] = {
 
 static int qcom_cpufreq_hw_driver_remove(struct platform_device *pdev)
 {
+	struct cpufreq_cooling_cdev *cooling = platform_get_drvdata(pdev);
+
+	/* The thermal index callbacks need a live CPUFreq policy. */
+	while (cooling) {
+		thermal_cooling_device_unregister(cooling->cdev);
+		cooling = cooling->next;
+	}
+	platform_set_drvdata(pdev, NULL);
+
 	if (hp_registered)
 		cpuhp_remove_state_nocalls(CPUHP_AP_ONLINE);
 
