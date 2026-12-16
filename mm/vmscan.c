@@ -4298,10 +4298,8 @@ int kswapd_run(int nid)
 		pgdat->kswapd = NULL;
 	}
 
-	spin_lock_init(&pgdat->kcompress_fifo_lock);
-	ret = kfifo_alloc(&pgdat->kcompress_fifo,
-			KCOMPRESS_FIFO_SIZE * sizeof(struct page *),
-			GFP_KERNEL);
+	ret = kfifo_alloc(&pgdat->kcompress_fifo, KCOMPRESS_FIFO_SIZE,
+			  GFP_KERNEL);
 	if (ret) {
 		pr_err("%s: fail to kfifo_alloc\n", __func__);
 		return ret;
