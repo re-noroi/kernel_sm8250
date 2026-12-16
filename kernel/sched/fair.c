@@ -81,26 +81,7 @@ static int hundred	= 100;
 static int minus_fifty = -50;
 
 DEFINE_STATIC_KEY_MAYBE(CONFIG_JUMP_LABEL, sched_pelt_multiplier);
-unsigned int sysctl_sched_pelt_multiplier = 1;
 
-#ifdef CONFIG_JUMP_LABEL
-/* Handler to safely toggle the static branch when written to */
-int sched_pelt_multiplier_handler(struct ctl_table *table, int write,
-                                  void __user *buffer, size_t *lenp,
-                                  loff_t *ppos)
-{
-    int ret = proc_dointvec_minmax(table, write, buffer, lenp, ppos);
-    if (ret || !write)
-        return ret;
-
-    if (sysctl_sched_pelt_multiplier)
-        static_branch_enable(&sched_pelt_multiplier);
-    else
-        static_branch_disable(&sched_pelt_multiplier);
-
-    return 0;
-}
-#endif
 
 static int __init setup_sched_thermal_decay_shift(char *str)
 {
@@ -206,13 +187,11 @@ static struct ctl_table sched_headroom_sysctls[] = {
 	},
 #ifdef CONFIG_JUMP_LABEL
 	{
-	.procname       = "sched_pelt_multiplier",
-	.data           = &sysctl_sched_pelt_multiplier,
-	.maxlen         = sizeof(unsigned int),
-	.mode           = 0644,
-	.proc_handler   = sched_pelt_multiplier_handler,
-	.extra1         = &zero,
-	.extra2         = &n_one,
+		.procname       = "sched_pelt_multiplier",
+		.data           = &sched_pelt_multiplier.key,
+		.maxlen         = sizeof(int),
+		.mode           = 0644,
+		.proc_handler   = proc_do_static_key,
 	},
 #endif
 	{}
