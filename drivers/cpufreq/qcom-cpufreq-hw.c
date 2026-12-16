@@ -360,7 +360,7 @@ static unsigned int qcom_cpufreq_hw_get(unsigned int cpu)
 	index = readl_relaxed(c->reg_bases[REG_PERF_STATE]);
 	index = min(index, c->lut_max_entries - 1);
 
-	return c->table[index].frequency;
+	return c->table[index].driver_data;
 }
 
 static unsigned int
@@ -660,7 +660,9 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 		else
 			c->table[i].frequency = c->cpu_hw_rate / 1000;
 
+		/* Keep hardware readback in kHz even for rows hidden by DT. */
 		cur_freq = c->table[i].frequency;
+		c->table[i].driver_data = cur_freq;
 
 		dev_dbg(dev, "index=%d freq=%d, core_count %d\n",
 			i, c->table[i].frequency, core_count);
