@@ -265,8 +265,7 @@ static inline unsigned long apply_dvfs_headroom_cpu(struct sugov_cpu *sg_cpu,
 {
 	const u16 *lut;
 	unsigned long headroom;
-	int scale = 0;
-	unsigned int mult = 100, level_limit;
+	unsigned int level_limit;
 
 	if (!util || READ_ONCE(sysctl_hr_skip))
 		return util;
@@ -283,12 +282,11 @@ static inline unsigned long apply_dvfs_headroom_cpu(struct sugov_cpu *sg_cpu,
 
 	/* User-configurable scaling */
 	if (READ_ONCE(sysctl_hr_scaling)) {
-		scale = READ_ONCE(*sg_cpu->sysctl_scale);
-		if (scale)
-			mult = 100 + scale;
-	}
+		int scale = READ_ONCE(*sg_cpu->sysctl_scale);
 
-	headroom = (headroom * mult) / 100;
+		if (scale)
+			headroom = (headroom * (100 + scale)) / 100;
+	}
 
 	/* Limit headroom boost */
 	if (level_limit) {
