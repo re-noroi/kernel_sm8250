@@ -150,19 +150,16 @@ bool cass_rt_group_throttled(struct task_struct *p, int cpu)
 	return false;
 }
 
-/*
- * Returns true if @c is a CPU with the maximum possible original capacity and
- * there's only one such CPU in the system (i.e., if @c is the prime CPU).
- */
+/* Only avoid a unique prime CPU. An unset mask means all possible CPUs. */
 static __always_inline
 bool cass_prime_cpu(const struct cass_cpu_cand *c)
 {
-	/*
-	 * On arm64, the prime CPU is always the last CPU. If it doesn't have
-	 * the same original capacity as the prior CPU, then it is prime.
-	 */
-	return c->cpu == nr_cpu_ids - 1 &&
-	       arch_scale_cpu_capacity(nr_cpu_ids - 2) != SCHED_CAPACITY_SCALE;
+#ifdef CONFIG_PRIME_CPU_MASK
+	return is_power_of_2((unsigned int)CONFIG_PRIME_CPU_MASK) &&
+	       cpumask_test_cpu(c->cpu, cpu_prime_mask);
+#else
+	return false;
+#endif
 }
 
 static inline bool cass_shares_resources(int cpu, int prev_cpu, int prev_llc_id)
@@ -362,7 +359,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		/* The prime CPU cannot displace an eligible idle CPU. */
 		curr->cpu = cpu;
 		if (has_idle && cass_prime_cpu(curr))
-			break;
+			continue;
 
 		/*
 		 * Check if this CPU is idle or only has SCHED_IDLE tasks. For
