@@ -596,7 +596,7 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 	u32 vc;
 	u32 max_cc = 0;
 	unsigned long cpu;
-	int ret, of_len, max_index;
+	int ret, of_len, max_index = -1, startup_index = -1;
 	u32 *of_table = NULL;
 	char tbl_name[] = "qcom,cpufreq-table-##";
 	bool invalidate_freq;
@@ -713,6 +713,8 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 				break;
 			}
 			invalidate_freq = false;
+			/* Retain the previous selectable row for the startup vote. */
+			startup_index = max_index;
 			max_index = i;
 		}
 
@@ -744,12 +746,17 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 		}
 	}
 
+	if (max_index < 0)
+		return -EINVAL;
+	if (startup_index < 0)
+		startup_index = max_index;
+
 	c->lut_max_entries = i;
 	c->table[i].frequency = CPUFREQ_TABLE_END;
 
 	for_each_cpu(cpu, &c->related_cpus) {
 		per_cpu(cpufreq_boost_pcpu, cpu).c = c;
-		per_cpu(cpufreq_boost_pcpu, cpu).max_index = max_index - 1;
+		per_cpu(cpufreq_boost_pcpu, cpu).max_index = startup_index;
 	}
 
 	if (of_table)
