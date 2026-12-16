@@ -75,6 +75,7 @@ struct skipped_freq {
 
 struct cpufreq_qcom {
 	struct cpufreq_frequency_table *table;
+	cpumask_t *opp_cpus;
 	void __iomem *reg_bases[REG_ARRAY_SIZE];
 	cpumask_t related_cpus;
 	unsigned int max_cores;
@@ -610,6 +611,11 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 	if (!c->table)
 		return -ENOMEM;
 
+	c->opp_cpus = devm_kcalloc(dev, lut_max_entries, sizeof(*c->opp_cpus),
+				  GFP_KERNEL);
+	if (!c->opp_cpus)
+		return -ENOMEM;
+
 	snprintf(tbl_name, sizeof(tbl_name), "qcom,cpufreq-table-%d",
 		 domain_index);
 	if (of_find_property(dev->of_node, tbl_name, &of_len) && of_len > 0) {
@@ -718,13 +724,28 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 		prev_cc = core_count;
 		prev_freq = cur_freq;
 
+		if (invalidate_freq)
+			continue;
+
 		for_each_cpu(cpu, &c->related_cpus) {
+			unsigned long hz = c->table[i].frequency * HZ_PER_KHZ;
+			struct dev_pm_opp *opp;
+
 			cpu_dev = get_cpu_device(cpu);
 			if (!cpu_dev)
 				continue;
-			if (!invalidate_freq)
-				dev_pm_opp_add(cpu_dev, c->table[i].frequency * 1000,
-								volt);
+
+			/* Duplicate OPPs also return success from dev_pm_opp_add(). */
+			if (dev_pm_opp_get_opp_count(cpu_dev) > 0) {
+				opp = dev_pm_opp_find_freq_exact(cpu_dev, hz, true);
+				if (!IS_ERR(opp)) {
+					dev_pm_opp_put(opp);
+					continue;
+				}
+			}
+
+			if (!dev_pm_opp_add(cpu_dev, hz, volt))
+				cpumask_set_cpu(cpu, &c->opp_cpus[i]);
 		}
 	}
 
@@ -787,7 +808,7 @@ static int qcom_get_related_cpus(int index, struct cpumask *m)
 static void qcom_cpufreq_release_domain(void *arg)
 {
 	struct cpufreq_qcom *c = arg;
-	struct device *dev = get_cpu_device(cpumask_first(&c->related_cpus));
+	unsigned int i;
 	int cpu;
 
 	if (c->irq_dev) {
@@ -797,9 +818,16 @@ static void qcom_cpufreq_release_domain(void *arg)
 		put_device(c->irq_dev);
 	}
 
-	/* The LUT adds the dynamic OPPs on the first CPU in the domain. */
-	if (dev)
-		dev_pm_opp_remove_all_dynamic(dev);
+	for (i = 0; i < c->lut_max_entries; i++) {
+		unsigned long hz = c->table[i].driver_data * HZ_PER_KHZ;
+
+		for_each_cpu(cpu, &c->opp_cpus[i]) {
+			struct device *dev = get_cpu_device(cpu);
+
+			if (dev)
+				dev_pm_opp_remove(dev, hz);
+		}
+	}
 	for_each_cpu(cpu, &c->related_cpus) {
 		qcom_freq_domain_map[cpu] = NULL;
 		per_cpu(cpufreq_boost_pcpu, cpu).c = NULL;
