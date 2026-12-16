@@ -709,6 +709,11 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 					struct cpufreq_frequency_table *prev =
 								&c->table[i - 1];
 
+					/* A repeated end marker is not a thermal alternate. */
+					if (c->skip_data.low_temp_index == i &&
+					    prev_cc == core_count)
+						c->skip_data.skip = false;
+
 					if (prev_freq == CPUFREQ_ENTRY_INVALID)
 						prev->flags = CPUFREQ_BOOST_FREQ;
 				break;
