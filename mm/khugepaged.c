@@ -1032,7 +1032,7 @@ static void collapse_huge_page(struct mm_struct *mm,
 	 * gup_fast later handled by the ptep_clear_flush and the VM
 	 * handled by the anon_vma lock + PG_lock.
 	 */
-	down_write(&mm->mmap_sem);
+	mmap_write_lock(mm);
 	result = hugepage_vma_revalidate(mm, address, &vma);
 	if (result)
 		goto out;
@@ -1117,7 +1117,7 @@ static void collapse_huge_page(struct mm_struct *mm,
 	khugepaged_pages_collapsed++;
 	result = SCAN_SUCCEED;
 out_up_write:
-	up_write(&mm->mmap_sem);
+	mmap_write_unlock(mm);
 out_nolock:
 	trace_mm_collapse_huge_page(mm, isolated, result);
 	return;
@@ -1302,7 +1302,7 @@ static void retract_page_tables(struct address_space *mapping, pgoff_t pgoff)
 		 * re-fault. Not ideal, but it's more important to not disturb
 		 * the system too much.
 		 */
-		if (down_write_trylock(&mm->mmap_sem)) {
+		if (mmap_write_trylock(mm)) {
 			/* trylock for the same lock inversion as above */
 			if (vma_try_start_write(vma) && !vma->anon_vma &&
 			    !khugepaged_test_exit(mm)) {
@@ -1318,7 +1318,7 @@ static void retract_page_tables(struct address_space *mapping, pgoff_t pgoff)
 				 * mmap_sem in read mode.
 				 */
 				if (vma->anon_vma) {
-					up_write(&mm->mmap_sem);
+					mmap_write_unlock(mm);
 					continue;
 				}
 				mmu_notifier_invalidate_range_start(mm, addr, end);
@@ -1332,7 +1332,7 @@ static void retract_page_tables(struct address_space *mapping, pgoff_t pgoff)
 				mmu_notifier_invalidate_range_end(mm, addr,
 								  end);
 			}
-			up_write(&mm->mmap_sem);
+			mmap_write_unlock(mm);
 		}
 	}
 	i_mmap_unlock_write(mapping);
