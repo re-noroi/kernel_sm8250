@@ -62,11 +62,11 @@ _kgsl_get_pool_from_order(unsigned int order)
 static void
 _kgsl_pool_add_page(struct kgsl_page_pool *pool, struct page *p)
 {
-
+	if (pool->allocation_allowed)
+		mod_node_page_state(page_pgdat(p), NR_KERNEL_MISC_RECLAIMABLE,
+				    1 << pool->pool_order);
 	llist_add((struct llist_node *)&p->lru, &pool->page_list);
 	atomic_inc(&pool->page_count);
-	mod_node_page_state(page_pgdat(p), NR_KERNEL_MISC_RECLAIMABLE,
-			    (1 << pool->pool_order));
 }
 
 /* Returns a page from specified pool */
@@ -83,9 +83,10 @@ _kgsl_pool_get_page(struct kgsl_page_pool *pool)
 	if (node) {
 		atomic_dec(&pool->page_count);
 		p = container_of((struct list_head *)node, typeof(*p), lru);
-		mod_node_page_state(page_pgdat(p),
-				    NR_KERNEL_MISC_RECLAIMABLE,
-				    -(1 << pool->pool_order));
+		if (pool->allocation_allowed)
+			mod_node_page_state(page_pgdat(p),
+					    NR_KERNEL_MISC_RECLAIMABLE,
+					    -(1 << pool->pool_order));
 	}
 	return p;
 }
