@@ -719,33 +719,42 @@ static int usbpd_pm_enable_cp(struct usbpd_pm *pdpm, bool enable)
 	return ret;
 }
 
-static int usbpd_pm_check_cp_bus_ovp(struct usbpd_pm *pdpm, bool enable)
+static int usbpd_pm_set_bus_ovp(struct power_supply *psy)
+{
+	const enum power_supply_property prop =
+		POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD;
+	union power_supply_propval val = { .intval = 1 };
+	int ret;
+
+	/* LN8000 shares the supply names but has no PD OVP command. */
+	ret = power_supply_property_is_writeable(psy, prop);
+	if (ret <= 0)
+		return ret;
+
+	ret = power_supply_set_property(psy, prop, &val);
+	msleep(10);
+	return ret;
+}
+
+static int usbpd_pm_check_cp_bus_ovp(struct usbpd_pm *pdpm)
 {
 	int ret;
-	union power_supply_propval val = {
-		0,
-	};
 
-	usbpd_check_cp_sec_psy(pdpm);
 	usbpd_check_cp_psy(pdpm);
-
-	if (!pdpm->cp_sec_psy && !pdpm->cp_sec_psy)
+	if (!pdpm->cp_psy)
 		return -ENODEV;
 
-	val.intval = enable;
-	ret = power_supply_set_property(
-		pdpm->cp_sec_psy,
-		POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD, &val);
+	if (pdpm->cp_sec_enable) {
+		usbpd_check_cp_sec_psy(pdpm);
+		if (!pdpm->cp_sec_psy)
+			return -ENODEV;
 
-	msleep(10);
+		ret = usbpd_pm_set_bus_ovp(pdpm->cp_sec_psy);
+		if (ret < 0)
+			return ret;
+	}
 
-	ret = power_supply_set_property(
-		pdpm->cp_psy, POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD,
-		&val);
-
-	msleep(10);
-
-	return ret;
+	return usbpd_pm_set_bus_ovp(pdpm->cp_psy);
 }
 
 static int usbpd_pm_enable_cp_sec(struct usbpd_pm *pdpm, bool enable)
@@ -1390,7 +1399,11 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 		pr_debug("is_temp_out_fc2_range:%d\n",
 		       pdpm->is_temp_out_fc2_range);
 		pd_get_batt_capacity(pdpm, &capacity);
-		usbpd_pm_check_cp_bus_ovp(pdpm, 1);
+		ret = usbpd_pm_check_cp_bus_ovp(pdpm);
+		if (ret < 0) {
+			usbpd_pm_move_state(pdpm, PD_PM_STATE_FC2_EXIT);
+			break;
+		}
 		effective_fcc_val = usbpd_get_effective_fcc_val(pdpm);
 
 		if (effective_fcc_val > 0) {
