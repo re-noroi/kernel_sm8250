@@ -4881,7 +4881,9 @@ retry:
 	if (current->flags & PF_MEMALLOC)
 		goto nopage;
 
-	if (task_is_critical() && !(alloc_flags & ALLOC_HIGH)) {
+	/* A reserve retry replaces alloc_flags, including ALLOC_HIGH. */
+	if (!reserve_flags && !(gfp_mask & __GFP_NOMEMALLOC) &&
+	    !(alloc_flags & ALLOC_HIGH) && task_is_critical()) {
 		alloc_flags |= ALLOC_HIGH;
 		goto retry;
 	}
