@@ -3596,6 +3596,10 @@ static void smblib_thermal_setting_work(struct work_struct *work)
 	struct smb_charger *chg = container_of(work, struct smb_charger,
 			thermal_setting_work.work);
 
+	if (chg->pd_active != POWER_SUPPLY_PD_PPS_ACTIVE ||
+	    chg->pps_thermal_level < 0)
+		return;
+
 	if (chg->pps_thermal_level > chg->system_temp_level) {
 		if (chg->pps_thermal_level - chg->system_temp_level >= 2)
 			chg->pps_thermal_level -= 2;
@@ -7037,6 +7041,10 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 		return 0;
 
 	chg->pd_active = val->intval;
+	if (chg->pd_active != POWER_SUPPLY_PD_PPS_ACTIVE) {
+		cancel_delayed_work_sync(&chg->thermal_setting_work);
+		chg->pps_thermal_level = -EINVAL;
+	}
 
 	smblib_apsd_enable(chg, !chg->pd_active);
 
@@ -9895,7 +9903,14 @@ static void typec_src_removal(struct smb_charger *chg)
 	chg->high_vbus_detected = false;
 	chg->recheck_charger = false;
 	chg->snk_debug_acc_detected = false;
+	cancel_delayed_work_sync(&chg->thermal_setting_work);
 	chg->pps_thermal_level = -EINVAL;
+	/* Wireless charging shares the thermal daemon votes. */
+	if (!chg->power_good_en && !chg->pr_swap_in_progress &&
+	    !chg->fake_plug_out) {
+		vote(chg->usb_icl_votable, THERMAL_DAEMON_VOTER, false, 0);
+		vote(chg->fcc_votable, THERMAL_DAEMON_VOTER, false, 0);
+	}
 	chg->qc2_unsupported = false;
 	chg->cc_un_compliant_detected = false;
 	chg->report_input_absent = false;
@@ -12688,6 +12703,7 @@ int smblib_deinit(struct smb_charger *chg)
 		cancel_delayed_work_sync(&chg->clean_cp_to_sw_work);
 
 		power_supply_unreg_notifier(&chg->nb);
+		cancel_delayed_work_sync(&chg->thermal_setting_work);
 		smblib_destroy_votables(chg);
 		qcom_step_chg_deinit();
 		qcom_batt_deinit();
