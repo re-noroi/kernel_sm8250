@@ -26,6 +26,7 @@
 
 /* Android's perceptible-low adjustment, including more important tasks. */
 #define PERCEPTIBLE_LOW_ADJ 250
+#define CACHED_MIN_ADJ 900
 #define PRESSURE_THRESHOLD 95
 
 /* Kill up to this many victims per reclaim */
@@ -132,6 +133,17 @@ static int victim_cmp(const void *lhs_ptr, const void *rhs_ptr)
 	const struct victim_info *rhs = (typeof(rhs))rhs_ptr;
 
 	return rhs->size - lhs->size;
+}
+
+static int candidate_cmp(const void *lhs_ptr, const void *rhs_ptr)
+{
+	const struct victim_info *lhs = lhs_ptr, *rhs = rhs_ptr;
+	bool lhs_cached = lhs->adj >= CACHED_MIN_ADJ;
+	bool rhs_cached = rhs->adj >= CACHED_MIN_ADJ;
+
+	if (lhs_cached != rhs_cached)
+		return lhs_cached ? -1 : 1;
+	return victim_cmp(lhs, rhs);
 }
 
 static void victim_swap(void *lhs_ptr, void *rhs_ptr, int size)
@@ -349,13 +361,8 @@ static void scan_and_kill(void)
 		/* First round of processing to weed out unneeded victims */
 		nr_to_kill = process_victims(nr_found);
 
-		/*
-		 * Try to kill as few of the chosen victims as possible by
-		 * sorting the chosen victims by size, which means larger
-		 * victims that have a lower adj can be killed in place of
-		 * smaller victims with a high adj.
-		 */
-		sort(victims, nr_to_kill, sizeof(*victims), victim_cmp,
+		/* Minimize kills without displacing cached apps with services. */
+		sort(victims, nr_to_kill, sizeof(*victims), candidate_cmp,
 		     victim_swap);
 
 		/* Second round of processing to finally select the victims */
@@ -401,7 +408,7 @@ static void scan_and_kill(void)
 			stats.adj_1_100++;
 		else if (adj <= PERCEPTIBLE_LOW_ADJ)
 			stats.adj_101_250++;
-		else if (adj < 900)
+		else if (adj < CACHED_MIN_ADJ)
 			stats.adj_251_899++;
 		else
 			stats.adj_900_plus++;
