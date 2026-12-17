@@ -974,6 +974,16 @@ static enum power_supply_property verify_props[] = {
 	POWER_SUPPLY_PROP_AUTHENTIC,
 };
 
+/* Keep reporting retries bounded; authentication has its own budget. */
+static int ds28e16_read_property_romid(void)
+{
+	int ret = Read_RomID(mi_romid);
+
+	if (ret != DS_TRUE)
+		ret = Read_RomID(mi_romid);
+	return ret;
+}
+
 static int __verify_get_property(struct power_supply *psy,
 			       enum power_supply_property psp,
 			       union power_supply_propval *val)
@@ -988,7 +998,7 @@ static int __verify_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_VERIFY_MODEL_NAME:
-		ret = Read_RomID(mi_romid);
+		ret = ds28e16_read_property_romid();
 		if (ret == DS_TRUE)
 			val->strval = "ds28e16";
 		else
@@ -1004,7 +1014,7 @@ static int __verify_get_property(struct power_supply *psy,
 		val->intval = pagenumber;
 		break;
 	case POWER_SUPPLY_PROP_ROMID:
-		ret = Read_RomID(mi_romid);
+		ret = ds28e16_read_property_romid();
 		if (ret != DS_TRUE) {
 			ds_err("ROM ID read failed: %d\n", ret);
 			return -EAGAIN;
@@ -1015,7 +1025,7 @@ static int __verify_get_property(struct power_supply *psy,
 		memcpy(val->arrayval, mi_romid, 8);
 		break;
 	case POWER_SUPPLY_PROP_CHIP_OK:
-		ret = Read_RomID(mi_romid);
+		ret = ds28e16_read_property_romid();
 		if (ret != DS_TRUE) {
 			ds_err("ROM ID read failed: %d\n", ret);
 			return -EAGAIN;
