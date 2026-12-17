@@ -538,6 +538,7 @@ static ssize_t swapin_anon(struct task_struct *task)
 {
 	struct mm_struct *mm;
 	struct vm_area_struct *vma;
+	struct vma_iterator vmi = { };
 
 	const struct mm_walk_ops walk = {
 		.pmd_entry = swapin_walk_pmd_entry,
@@ -553,11 +554,8 @@ retry:
 		goto out;
 
 	task_anon = get_mm_counter(mm, MM_ANONPAGES);
-	down_write(&mm->mmap_sem);
-	VMA_ITERATOR(vmi, mm, 0);
-
-
-	down_read(&mm->mmap_sem);
+	mmap_write_lock(mm);
+	vma_iter_init(&vmi, mm, 0);
 
 	for_each_vma(vmi, vma) {
 		if (vma->vm_flags & VM_NANDSWAP)
@@ -581,7 +579,7 @@ retry:
 	}
 
 	flush_tlb_mm(mm);
-	up_write(&mm->mmap_sem);
+	mmap_write_unlock(mm);
 	mmput(mm);
 	if (err) {
 		err = 0;
@@ -748,6 +746,7 @@ static ssize_t reclaim_anon(struct task_struct *task)
 {
 	struct mm_struct *mm;
 	struct vm_area_struct *vma;
+	struct vma_iterator vmi = { };
 
 	const struct mm_walk_ops reclaim_walk = {
 		.pmd_entry = ns_reclaim_pte,
@@ -797,8 +796,8 @@ static ssize_t reclaim_anon(struct task_struct *task)
 	rp.nr_scanned = 0;
 	rp.type = ntask->type;
 
-	down_write(&mm->mmap_sem);
-	VMA_ITERATOR(vmi, mm, 0);
+	mmap_write_lock(mm);
+	vma_iter_init(&vmi, mm, 0);
 	for_each_vma(vmi, vma) {
 		if (is_vm_hugetlb_page(vma))
 			continue;
@@ -822,7 +821,7 @@ static ssize_t reclaim_anon(struct task_struct *task)
 	}
 
 	flush_tlb_mm(mm);
-	up_write(&mm->mmap_sem);
+	mmap_write_unlock(mm);
 #ifdef CONFIG_OPLUS_NANDSWAP_DEBUG
 	a_task_anon = get_mm_counter(mm, MM_ANONPAGES);
 	a_task_swap = get_mm_counter(mm, MM_SWAPENTS);
