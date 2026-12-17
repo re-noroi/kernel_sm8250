@@ -1503,10 +1503,13 @@ static int smb5_usb_get_prop(struct power_supply *psy,
 		val->intval = get_client_vote(chg->usb_icl_votable, PD_VOTER);
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
-		if (smblib_get_fastcharge_mode(chg) > 0)
-			val->intval = 12000000;
-		else
-			rc = smblib_get_prop_input_current_max(chg, val);
+		/* The switching charger may be suspended during direct charging. */
+		if (chg->pd_active == POWER_SUPPLY_PD_PPS_ACTIVE) {
+			val->intval = get_client_vote(chg->usb_icl_votable, PD_VOTER);
+			if (val->intval >= 0)
+				break;
+		}
+		rc = smblib_get_prop_input_current_max(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_TYPE:
 		val->intval = POWER_SUPPLY_TYPE_USB_PD;
