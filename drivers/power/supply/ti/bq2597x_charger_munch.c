@@ -2115,6 +2115,7 @@ static int bq2597x_charger_set_property(struct power_supply *psy,
 					const union power_supply_propval *val)
 {
 	struct bq2597x *bq = power_supply_get_drvdata(psy);
+	int ret;
 
 	switch (prop) {
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
@@ -2130,9 +2131,10 @@ static int bq2597x_charger_set_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_PD:
 		bq_info("set bus ovp: %d,ac ovp:%d\n", bq->cfg->bus_ovp_th,
 			bq->cfg->ac_ovp_th);
-		bq2597x_set_busovp_th(bq, bq->cfg->bus_ovp_th);
-		bq2597x_set_acovp_th(bq, bq->cfg->ac_ovp_th);
-		break;
+		ret = bq2597x_set_busovp_th(bq, bq->cfg->bus_ovp_th);
+		if (ret < 0)
+			return ret;
+		return bq2597x_set_acovp_th(bq, bq->cfg->ac_ovp_th);
 	default:
 		return -EINVAL;
 	}
