@@ -734,9 +734,9 @@ static struct sk_buff *qrtr_get_backup(size_t len)
 {
 	struct sk_buff *skb = NULL;
 
-	if (len < QRTR_BACKUP_LO_SIZE)
+	if (len <= QRTR_BACKUP_LO_SIZE)
 		skb = skb_dequeue(&qrtr_backup_lo);
-	else if (len < QRTR_BACKUP_HI_SIZE)
+	else if (len <= QRTR_BACKUP_HI_SIZE)
 		skb = skb_dequeue(&qrtr_backup_hi);
 
 	if (skb)
