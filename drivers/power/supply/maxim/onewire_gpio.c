@@ -220,6 +220,8 @@ static int onewire_gpio_parse_dt(struct device *dev,
 
 	// parse gpio
 	pdata->ow_gpio = of_get_named_gpio_flags(np, "xiaomi,ow_gpio", 0, NULL);
+	if (pdata->ow_gpio < 0)
+		return pdata->ow_gpio;
 	ow_dbg("ow_gpio: %d\n", pdata->ow_gpio);
 
 	// parse gpio_num
@@ -233,7 +235,7 @@ static int onewire_gpio_parse_dt(struct device *dev,
 	error = of_property_read_u32_array(np, "mi,onewire-gpio-cfg-addr",
 					   pdata->gpio_reg, 2);
 	if (error < 0)
-		ow_err("Unable to read onewire gpio addr\n");
+		return error;
 
 	pdata->onewire_gpio_cfg_addr = pdata->gpio_reg[0];
 	pdata->gpio_offset = pdata->gpio_reg[1];
@@ -253,7 +255,7 @@ static int onewire_gpio_pinctrl_init(struct onewire_gpio_data *onewire_data)
 	if (IS_ERR_OR_NULL(onewire_data->ow_gpio_pinctrl)) {
 		retval = PTR_ERR(onewire_data->ow_gpio_pinctrl);
 		ow_err("Target does not use pinctrl %d\n", retval);
-		goto ow_gpio_err_pinctrl_get;
+		goto ow_gpio_err_pinctrl_lookup;
 	}
 
 	onewire_data->pinctrl_state_active = pinctrl_lookup_state(
@@ -274,8 +276,6 @@ static int onewire_gpio_pinctrl_init(struct onewire_gpio_data *onewire_data)
 
 	return 0;
 
-ow_gpio_err_pinctrl_get:
-	devm_pinctrl_put(onewire_data->ow_gpio_pinctrl);
 ow_gpio_err_pinctrl_lookup:
 	onewire_data->ow_gpio_pinctrl = NULL;
 
@@ -428,28 +428,14 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 	if (!pdev->dev.of_node || !of_device_is_available(pdev->dev.of_node))
 		return -ENODEV;
 
-	if (pdev->dev.of_node) {
-		onewire_data = devm_kzalloc(&pdev->dev,
-					    sizeof(struct onewire_gpio_data),
-					    GFP_KERNEL);
-		if (!onewire_data) {
-			ow_err("Failed to allocate memory\n");
-			return -ENOMEM;
-		}
+	onewire_data = devm_kzalloc(&pdev->dev, sizeof(*onewire_data),
+				    GFP_KERNEL);
+	if (!onewire_data)
+		return -ENOMEM;
 
-		retval = onewire_gpio_parse_dt(&pdev->dev, onewire_data);
-		if (retval) {
-			retval = -EINVAL;
-			goto onewire_parse_dt_err;
-		}
-	} else {
-		onewire_data = pdev->dev.platform_data;
-	}
-
-	if (!onewire_data) {
-		ow_err("No platform data found\n");
-		return -EINVAL;
-	}
+	retval = onewire_gpio_parse_dt(&pdev->dev, onewire_data);
+	if (retval)
+		return retval;
 
 	onewire_data->pdev = pdev;
 	platform_set_drvdata(pdev, onewire_data);
@@ -466,21 +452,12 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 			ow_err("Failed to select active pinstate %d\n", retval);
 	}
 	if (retval)
-		goto onewire_pinctrl_err;
+		return retval;
 
-	// request onewire gpio
-	if (gpio_is_valid(onewire_data->ow_gpio)) {
-		retval = gpio_request(onewire_data->ow_gpio, "onewire gpio");
-	} else {
-		retval = -EINVAL;
-	}
-	if (retval) {
-		ow_err("request onewire gpio failed, retval=%d\n", retval);
-		goto onewire_ow_gpio_err;
-	}
-
-	// gpio output 1
-	gpio_direction_output(onewire_data->ow_gpio, 1);
+	retval = devm_gpio_request_one(&pdev->dev, onewire_data->ow_gpio,
+				       GPIOF_OUT_INIT_HIGH, "onewire gpio");
+	if (retval)
+		return retval;
 
 	onewire_data->ow_gpio_desc = gpio_to_desc(onewire_data->ow_gpio);
 	onewire_data->ow_gpio_chip = gpiod_to_chip(onewire_data->ow_gpio_desc);
@@ -491,15 +468,15 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 			     0x4);
 	onewire_data->gpio_cfg66_reg = devm_ioremap(
 		&pdev->dev, (uint32_t)onewire_data->onewire_gpio_cfg_addr, 0x4);
+	if (!onewire_data->gpio_in_out_reg || !onewire_data->gpio_cfg66_reg)
+		return -ENOMEM;
 
 	// create device node
 	onewire_data->dev =
 		device_create(onewire_class, pdev->dev.parent->parent,
 			      onewire_major, onewire_data, "onewirectrl");
-	if (IS_ERR(onewire_data->dev)) {
-		ow_err("Failed to create interface device\n");
-		goto onewire_interface_dev_create_err;
-	}
+	if (IS_ERR(onewire_data->dev))
+		return PTR_ERR(onewire_data->dev);
 
 	p = &onewire_data->dev->kobj;
 
@@ -522,17 +499,9 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 	mutex_unlock(&onewire_lock);
 	return 0;
 onewire_syfs_create_link_err:
-	if (gpio_is_valid(onewire_data->ow_gpio))
-		sysfs_remove_file(&pdev->dev.kobj, &dev_attr_ow_gpio.attr);
+	sysfs_remove_file(p, &dev_attr_ow_gpio.attr);
 onewire_sysfs_ow_gpio_err:
 	device_destroy(onewire_class, onewire_major);
-onewire_interface_dev_create_err:
-	if (gpio_is_valid(onewire_data->ow_gpio))
-		gpio_free(onewire_data->ow_gpio);
-onewire_ow_gpio_err:
-onewire_pinctrl_err:
-onewire_parse_dt_err:
-	kfree(onewire_data);
 	return retval;
 }
 
@@ -544,11 +513,9 @@ static int onewire_gpio_remove(struct platform_device *pdev)
 	g_onewire_data = NULL;
 	mutex_unlock(&onewire_lock);
 
-	if (gpio_is_valid(onewire_data->ow_gpio)) {
-		sysfs_remove_file(&pdev->dev.kobj, &dev_attr_ow_gpio.attr);
-		gpio_free(onewire_data->ow_gpio);
-	}
-	kfree(onewire_data);
+	sysfs_remove_link(&onewire_data->dev->kobj, "pltdev");
+	sysfs_remove_file(&onewire_data->dev->kobj, &dev_attr_ow_gpio.attr);
+	device_destroy(onewire_class, onewire_major);
 
 	return 0;
 }
@@ -611,7 +578,10 @@ static int __init onewire_gpio_init(void)
 		goto class_unreg;
 	}
 
-	return platform_driver_register(&onewire_gpio_driver);
+	retval = platform_driver_register(&onewire_gpio_driver);
+	if (!retval)
+		return 0;
+	unregister_chrdev(onewire_major, "onewirectrl");
 
 class_unreg:
 	class_destroy(onewire_class);

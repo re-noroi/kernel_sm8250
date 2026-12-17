@@ -5121,6 +5121,23 @@ static int fg_gen4_set_ki_coeff_curr(struct fg_dev *fg, bool enable_ffc)
 
 
 /* All power supply functions here */
+#ifdef CONFIG_BATT_VERIFY_BY_DS28E16
+static int fg_read_verify_property(enum power_supply_property prop,
+				   union power_supply_propval *val)
+{
+	struct power_supply *verify;
+	int rc;
+
+	verify = power_supply_get_by_name("batt_verify");
+	if (!verify)
+		return -ENODATA;
+
+	rc = power_supply_get_property(verify, prop, val);
+	power_supply_put(verify);
+	return rc;
+}
+#endif
+
 #define SHUTDOWN_DELAY_VOL	3300
 #define SHUTDOWN_DELAY_VOL_lOW_TEMP	3100
 static int fg_psy_get_property(struct power_supply *psy,
@@ -5138,13 +5155,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 
 #ifdef CONFIG_BATT_VERIFY_BY_DS28E16
 	union power_supply_propval b_val = {0,};
-
-	if (fg->max_verify_psy == NULL) {
-		fg->max_verify_psy = power_supply_get_by_name("batt_verify");
-		if (fg->max_verify_psy == NULL) {
-			pr_debug("max_verify_psy is NULL\n");
-		}
-	}
 #endif
 
 	switch (psp) {
@@ -5155,20 +5165,15 @@ static int fg_psy_get_property(struct power_supply *psy,
 			break;
 		}
 
-		if (fg->max_verify_psy == NULL)
+		rc = fg_read_verify_property(POWER_SUPPLY_PROP_AUTHEN_RESULT,
+					     &b_val);
+		if (rc < 0)
 			return -ENODATA;
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_AUTHEN_RESULT, &b_val);
 		pval->intval = b_val.intval;
 		chip->battery_authentic_result = pval->intval;
 		break;
 	case POWER_SUPPLY_PROP_ROMID:
-		if (fg->max_verify_psy == NULL)
-			return -ENODATA;
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_ROMID, &b_val);
+		rc = fg_read_verify_property(POWER_SUPPLY_PROP_ROMID, &b_val);
 		if (rc < 0)
 			return -ENODATA;
 		memcpy(pval->arrayval, b_val.arrayval, 8);
@@ -5179,30 +5184,21 @@ static int fg_psy_get_property(struct power_supply *psy,
 			pval->intval = fg->fake_chip_ok;
 			break;
 		}
-		if (fg->max_verify_psy == NULL)
+		rc = fg_read_verify_property(POWER_SUPPLY_PROP_CHIP_OK, &b_val);
+		if (rc < 0)
 			return -ENODATA;
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_CHIP_OK, &b_val);
 		pval->intval = b_val.intval;
 		break;
 	case POWER_SUPPLY_PROP_DS_STATUS:
-		if (fg->max_verify_psy == NULL)
-			return -ENODATA;
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_DS_STATUS, &b_val);
+		rc = fg_read_verify_property(POWER_SUPPLY_PROP_DS_STATUS, &b_val);
 		if (rc < 0)
 			return -ENODATA;
 		memcpy(pval->arrayval, b_val.arrayval, 8);
 		memcpy(chip->ds_status, b_val.arrayval, 8);
 		break;
 	case POWER_SUPPLY_PROP_PAGE0_DATA:
-		if (fg->max_verify_psy == NULL)
-			return -ENODATA;
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_PAGE0_DATA, &b_val);
+		rc = fg_read_verify_property(POWER_SUPPLY_PROP_PAGE0_DATA,
+					     &b_val);
 		if (rc < 0)
 			return -ENODATA;
 		memcpy(pval->arrayval, b_val.arrayval, 16);
@@ -7343,6 +7339,12 @@ static void fg_gen4_cleanup(struct fg_gen4_chip *chip)
 	struct fg_dev *fg = &chip->fg;
 
 	fg_unregister_interrupts(fg, chip, FG_GEN4_IRQ_MAX);
+#ifdef CONFIG_BATT_VERIFY_BY_DS28E16
+	cancel_delayed_work_sync(&chip->battery_authentic_work);
+	cancel_delayed_work_sync(&chip->ds_romid_work);
+	cancel_delayed_work_sync(&chip->ds_status_work);
+	cancel_delayed_work_sync(&chip->ds_page0_work);
+#endif
 
 	cancel_work_sync(&fg->status_change_work);
 	if (chip->soc_scale_mode)
@@ -7578,9 +7580,6 @@ static int fg_gen4_probe(struct platform_device *pdev)
 		goto exit;
 	}
 
-#ifdef CONFIG_BATT_VERIFY_BY_DS28E16
-	fg->max_verify_psy = power_supply_get_by_name("batt_verify");
-#endif
 	/* Register the power supply */
 	fg_psy_cfg.drv_data = fg;
 	fg_psy_cfg.of_node = fg->dev->of_node;

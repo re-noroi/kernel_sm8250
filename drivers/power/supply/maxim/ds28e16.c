@@ -48,6 +48,7 @@ struct ds28e16_data {
 #endif
 
 	struct delayed_work battery_verify_work;
+	unsigned int verify_retries;
 	struct power_supply *verify_psy;
 	struct power_supply_desc verify_psy_d;
 };
@@ -1217,11 +1218,6 @@ static int verify_psy_register(struct ds28e16_data *ds)
 	return 0;
 }
 
-static void verify_psy_unregister(struct ds28e16_data *ds)
-{
-	power_supply_unregister(ds->verify_psy);
-}
-
 // parse dts
 static int ds28e16_parse_dt(struct device *dev, struct ds28e16_data *pdata)
 {
@@ -1684,7 +1680,6 @@ static const struct attribute_group ds_attr_group = {
 static void battery_verify(struct work_struct *work)
 {
 	int result;
-	static int count;
 	struct ds28e16_data *data = container_of(work, struct ds28e16_data,
 						 battery_verify_work.work);
 
@@ -1693,8 +1688,8 @@ static void battery_verify(struct work_struct *work)
 	result = ds28el16_do_authentication(data);
 	onewire_bus_unlock();
 
-	if (result != DS_TRUE && count < VERIFY_MAX_COUNT) {
-		count++;
+	if (result != DS_TRUE && data->verify_retries < VERIFY_MAX_COUNT) {
+		data->verify_retries++;
 		queue_delayed_work(system_power_efficient_wq,
 				   &data->battery_verify_work,
 				   msecs_to_jiffies(VERIFY_PERIOD_S));
@@ -1718,63 +1713,37 @@ static int ds28e16_probe(struct platform_device *pdev)
 		return -EPROBE_DEFER;
 	onewire_bus_unlock();
 
-	if (pdev->dev.of_node) {
-		ds28e16_data = devm_kzalloc(
-			&pdev->dev, sizeof(struct ds28e16_data), GFP_KERNEL);
-		if (!ds28e16_data) {
-			ds_err("Failed to allocate memory\n");
-			return -ENOMEM;
-		}
+	ds28e16_data = devm_kzalloc(&pdev->dev, sizeof(*ds28e16_data),
+				     GFP_KERNEL);
+	if (!ds28e16_data)
+		return -ENOMEM;
 
-		retval = ds28e16_parse_dt(&pdev->dev, ds28e16_data);
-		if (retval) {
-			retval = -EINVAL;
-			goto ds28e16_parse_dt_err;
-		}
-	} else {
-		ds28e16_data = pdev->dev.platform_data;
-	}
-
-	if (!ds28e16_data) {
-		ds_err("No platform data found\n");
-		return -EINVAL;
-	}
+	retval = ds28e16_parse_dt(&pdev->dev, ds28e16_data);
+	if (retval)
+		return retval;
 
 	ds28e16_data->dev = &pdev->dev;
 	ds28e16_data->pdev = pdev;
 	platform_set_drvdata(pdev, ds28e16_data);
 	INIT_DELAYED_WORK(&ds28e16_data->battery_verify_work, battery_verify);
-	queue_delayed_work(system_power_efficient_wq, &ds28e16_data->battery_verify_work,
-			      msecs_to_jiffies(0));
 	retval = verify_psy_register(ds28e16_data);
-	if (retval) {
-		ds_err("Failed to verify_psy_register, err:%d\n", retval);
-		goto ds28e16_psy_register_err;
-	}
+	if (retval)
+		return retval;
 
-	retval = sysfs_create_group(&ds28e16_data->dev->kobj, &ds_attr_group);
-	if (retval) {
-		ds_err("Failed to register sysfs, err:%d\n", retval);
-		goto ds28e16_create_group_err;
-	}
+	retval = devm_device_add_group(&pdev->dev, &ds_attr_group);
+	if (retval)
+		return retval;
 
+	queue_delayed_work(system_power_efficient_wq,
+			   &ds28e16_data->battery_verify_work, 0);
 	return 0;
-
-ds28e16_create_group_err:
-	//sysfs_remove_groups(&ds28e16_data->dev->kobj, &(&ds_attr_group));
-ds28e16_psy_register_err:
-	dev_set_drvdata(ds28e16_data->dev, NULL);
-ds28e16_parse_dt_err:
-	kfree(ds28e16_data);
-	return retval;
 }
 
 static int ds28e16_remove(struct platform_device *pdev)
 {
 	struct ds28e16_data *ds28e16_data = platform_get_drvdata(pdev);
 
-	verify_psy_unregister(ds28e16_data);
-	kfree(ds28e16_data);
+	cancel_delayed_work_sync(&ds28e16_data->battery_verify_work);
 	return 0;
 }
 
