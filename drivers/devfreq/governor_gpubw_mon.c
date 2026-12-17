@@ -101,13 +101,11 @@ static const struct device_attribute *gpubw_attr_list[] = {
 };
 
 static u32 generate_hint(struct devfreq_msm_adreno_tz_data *priv, int level,
-		unsigned long freq, unsigned long minfreq, u64 norm_ab)
+		int mod, bool at_min_freq, u64 norm_ab)
 {
 	int act_level;
 	u64 norm_cycles;
 	u64 wait_active_percent, gpu_percent;
-
-	level = 0;
 
 	norm_cycles = div64_u64(priv->bus.ram_time + priv->bus.ram_wait,
 				priv->bus.total_time);
@@ -129,16 +127,16 @@ static u32 generate_hint(struct devfreq_msm_adreno_tz_data *priv, int level,
 		return BUSMON_FLAG_FAST_HINT;
 	}
 
-	if (minfreq == freq && wait_active_percent > 40)
+	if (at_min_freq && wait_active_percent > 40)
 		return BUSMON_FLAG_SUPER_FAST_HINT;
 
-	if (minfreq == freq && wait_active_percent > 20)
+	if (at_min_freq && wait_active_percent > 20)
 		return BUSMON_FLAG_FAST_HINT;
 
 	/* GPU votes for IB not AB so don't under vote the system */
 	norm_cycles = div_u64(100 * norm_cycles, TARGET);
-	act_level = max_t(int, priv->bus.index[level], 0);
-	act_level = min_t(int, act_level, priv->bus.num - 1);
+	act_level = (int)priv->bus.index[level] + mod;
+	act_level = clamp_t(int, act_level, 0, priv->bus.num - 1);
 
 	if ((norm_cycles > priv->bus.up[act_level] ||
 			wait_active_percent > WAIT_THRESHOLD) &&
@@ -206,8 +204,8 @@ static int devfreq_gpubw_get_target(struct devfreq *df,
 		return 0;
 
 	norm_ab = div64_u64(priv->bus.ram_time, priv->bus.total_time);
-	bus_profile->flag = generate_hint(priv, priv->bus.index[level], *freq,
-			b.gpu_minfreq, norm_ab);
+	bus_profile->flag = generate_hint(priv, level, b.mod,
+					  *freq == b.gpu_minfreq, norm_ab);
 
 	/* Calculate the AB vote based on bus width if defined */
 	if (priv->bus.width) {
