@@ -3510,7 +3510,7 @@ static int smblib_therm_charging(struct smb_charger *chg)
 {
 	int thermal_icl_ua = 0;
 	int thermal_fcc_ua = 0;
-	int rc;
+	int icl_rc = 0, fcc_rc = 0;
 
 	if (chg->system_temp_level >= MAX_TEMP_LEVEL)
 		return 0;
@@ -3520,12 +3520,6 @@ static int smblib_therm_charging(struct smb_charger *chg)
 		thermal_icl_ua = chg->thermal_mitigation_qc2[chg->system_temp_level];
 		break;
 	case POWER_SUPPLY_TYPE_USB_HVDCP_3:
-		if (get_client_vote_locked(chg->usb_icl_votable, THERMAL_DAEMON_VOTER) != 0) {
-			rc = vote(chg->usb_icl_votable, THERMAL_DAEMON_VOTER, false, 0);
-			if (rc < 0)
-				pr_err("Couldn't disable USB thermal ICL vote rc=%d\n", rc);
-		}
-
 		if (chg->use_bq_pump) {
 			if (chg->is_qc_class_a)
 				thermal_fcc_ua =
@@ -3545,11 +3539,16 @@ static int smblib_therm_charging(struct smb_charger *chg)
 		break;
 	case POWER_SUPPLY_TYPE_USB_PD:
 		if (chg->pd_active == POWER_SUPPLY_PD_PPS_ACTIVE) {
+			if (!chg->thermal_fcc_pps_cp)
+				return -EINVAL;
 			if (chg->pps_thermal_level < 0)
 				chg->pps_thermal_level = chg->system_temp_level;
 			thermal_fcc_ua =
 				chg->thermal_fcc_pps_cp[chg->pps_thermal_level];
 		} else {
+			if (!chg->thermal_mitigation_icl ||
+			    !chg->thermal_mitigation_pd_base)
+				return -EINVAL;
 			thermal_icl_ua =
 				chg->thermal_mitigation_icl[chg->system_temp_level];
 			thermal_fcc_ua =
@@ -3565,35 +3564,31 @@ static int smblib_therm_charging(struct smb_charger *chg)
 
 	pr_info("###thermal_icl_ua is %d, chg->system_temp_level: %d, thermal_fcc_ua is %d, charger type = %d\n",
 				thermal_icl_ua, chg->system_temp_level, thermal_fcc_ua, chg->real_charger_type);
-	if (chg->system_temp_level == 0) {
-		/* if therm_lvl_sel is 0, clear thermal voter */
-		rc = vote(chg->usb_icl_votable, THERMAL_DAEMON_VOTER, false, 0);
-		if (rc < 0)
-			pr_err("Couldn't disable USB thermal ICL vote rc=%d\n",
-				rc);
-		rc = vote(chg->fcc_votable, THERMAL_DAEMON_VOTER, false, 0);
-		if (rc < 0)
-			pr_err("Couldn't disable USB thermal ICL vote rc=%d\n",
-				rc);
-	} else {
-		pr_info("thermal_icl_ua is %d, chg->system_temp_level: %d, thermal_fcc_ua is %d, charger type = %d\n",
-				thermal_icl_ua, chg->system_temp_level, thermal_fcc_ua, chg->real_charger_type);
-		if (thermal_icl_ua > 0) {
-			rc = vote(chg->usb_icl_votable, THERMAL_DAEMON_VOTER, true,
-					thermal_icl_ua);
-			if (rc < 0)
-				pr_err("Couldn't enable USB thermal ICL vote rc=%d\n",
-					rc);
-		}
-		if (thermal_fcc_ua > 0) {
-			rc = vote(chg->fcc_votable, THERMAL_DAEMON_VOTER, true,
-					thermal_fcc_ua);
-			if (rc < 0)
-				pr_err("Couldn't enable USB thermal ICL vote rc=%d\n",
-						rc);
-		}
+	if (!chg->system_temp_level) {
+		thermal_icl_ua = 0;
+		thermal_fcc_ua = 0;
+	} else if (thermal_icl_ua <= 0 && thermal_fcc_ua <= 0) {
+		return -EINVAL;
 	}
-	return rc;
+
+	/* Apply replacement limits before withdrawing obsolete votes. */
+	if (thermal_icl_ua > 0)
+		icl_rc = vote(chg->usb_icl_votable, THERMAL_DAEMON_VOTER,
+			      true, thermal_icl_ua);
+	if (thermal_fcc_ua > 0)
+		fcc_rc = vote(chg->fcc_votable, THERMAL_DAEMON_VOTER,
+			      true, thermal_fcc_ua);
+
+	if (!thermal_icl_ua && !fcc_rc)
+		icl_rc = vote(chg->usb_icl_votable, THERMAL_DAEMON_VOTER,
+			      false, 0);
+	if (!thermal_fcc_ua && (!thermal_icl_ua || !icl_rc))
+		fcc_rc = vote(chg->fcc_votable, THERMAL_DAEMON_VOTER,
+			      false, 0);
+	if (icl_rc || fcc_rc)
+		smblib_err(chg, "Thermal votes failed: ICL=%d FCC=%d\n",
+			   icl_rc, fcc_rc);
+	return icl_rc ?: fcc_rc;
 }
 
 static void smblib_thermal_setting_work(struct work_struct *work)
@@ -7097,7 +7092,6 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 			queue_delayed_work(system_power_efficient_wq, &chg->six_pin_batt_step_chg_work,
 					msecs_to_jiffies(STEP_CHG_DELAYED_START_MS));
 		}
-		smblib_therm_charging(chg);
 	} else {
 		vote(chg->usb_icl_votable, PD_VOTER, false, 0);
 		vote(chg->limited_irq_disable_votable, CHARGER_TYPE_VOTER,
@@ -7128,6 +7122,8 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 	}
 
 	smblib_update_usb_type(chg);
+	if (chg->pd_active)
+		smblib_therm_charging(chg);
 
 	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB &&
 			!chg->ok_to_pd) {
