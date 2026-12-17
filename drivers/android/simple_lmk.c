@@ -39,6 +39,7 @@ struct victim_info {
 	struct task_struct *tsk;
 	struct mm_struct *mm;
 	unsigned long size;
+	unsigned long rank;
 	short adj;
 };
 
@@ -132,7 +133,7 @@ static int victim_cmp(const void *lhs_ptr, const void *rhs_ptr)
 	const struct victim_info *lhs = (typeof(lhs))lhs_ptr;
 	const struct victim_info *rhs = (typeof(rhs))rhs_ptr;
 
-	return rhs->size - lhs->size;
+	return (rhs->rank > lhs->rank) - (rhs->rank < lhs->rank);
 }
 
 static int candidate_cmp(const void *lhs_ptr, const void *rhs_ptr)
@@ -154,8 +155,10 @@ static void victim_swap(void *lhs_ptr, void *rhs_ptr, int size)
 	swap(*lhs, *rhs);
 }
 
-static unsigned long get_reclaimable_pages(struct mm_struct *mm)
+static void size_candidate(struct victim_info *v)
 {
+	unsigned long anon = get_mm_counter(v->mm, MM_ANONPAGES);
+	unsigned long swap = get_mm_counter(v->mm, MM_SWAPENTS);
 	/*
 	 * Estimate how much RAM a kill returns.
 	 *
@@ -169,11 +172,12 @@ static unsigned long get_reclaimable_pages(struct mm_struct *mm)
 	 * other process maps it and nobody else holds the ashmem/memfd, which
 	 * is often not the case, so counting it overestimates the yield.
 	 *
-	 * Swap entries count in full. They sit in zram, so a kill returns the
-	 * compressed copy, which is less than a page; this overestimates.
+	 * Keep the full swap budget to avoid increasing the batch target
+	 * in practice. Discount swap only for ranking: a compressed zram
+	 * entry generally returns less RAM than a resident anonymous page.
 	 */
-	return get_mm_counter(mm, MM_ANONPAGES) +
-	       get_mm_counter(mm, MM_SWAPENTS);
+	v->size = anon + swap;
+	v->rank = anon + (swap >> 1);
 }
 
 static unsigned long find_victims(int *vindex)
@@ -241,7 +245,7 @@ static unsigned long find_victims(int *vindex)
 			victims[*vindex].adj = i;
 			victims[*vindex].tsk = vtsk;
 			victims[*vindex].mm = vtsk->mm;
-			victims[*vindex].size = get_reclaimable_pages(vtsk->mm);
+			size_candidate(&victims[*vindex]);
 
 			/* Count the number of pages that have been found */
 			pages_found += victims[*vindex].size;
@@ -255,10 +259,7 @@ static unsigned long find_victims(int *vindex)
 		if (*vindex == old_vindex)
 			continue;
 
-		/*
-		 * Sort the victims in descending order of size to prioritize
-		 * killing the larger ones first.
-		 */
+		/* Prefer resident memory within this adjustment bucket. */
 		sort(&victims[old_vindex], *vindex - old_vindex,
 		     sizeof(*victims), victim_cmp, victim_swap);
 
@@ -446,7 +447,7 @@ static void scan_and_kill(void)
 		set_cpus_allowed_ptr(vtsk, cpu_all_mask);
 
 		/* Store the number of anon pages to sort victims for reaping */
-		victim->size = get_mm_counter(mm, MM_ANONPAGES);
+		victim->rank = get_mm_counter(mm, MM_ANONPAGES);
 
 		/* Finally release the victim's task lock acquired earlier */
 		task_unlock(vtsk);
