@@ -3,6 +3,7 @@
 
 #include <linux/module.h>
 #include <linux/kernel.h>
+#include <linux/jiffies.h>
 #include <linux/string.h>
 #include <linux/power_supply.h>
 #include <linux/delay.h>
@@ -1347,6 +1348,18 @@ static void usbpd_pm_move_state(struct usbpd_pm *pdpm, enum pm_state state)
 	pdpm->state = state;
 }
 
+/* Keep the switching charger available while a failing PPS path settles. */
+static bool usbpd_pm_cp_cooling_down(struct usbpd_pm *pdpm)
+{
+	unsigned long delay;
+
+	if (pdpm->cp_failures < 2)
+		return false;
+
+	delay = pdpm->cp_failures == 2 ? 5 * HZ : 30 * HZ;
+	return time_before(jiffies, pdpm->last_cp_failure + delay);
+}
+
 static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 {
 	int ret;
@@ -1362,6 +1375,8 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 	case PD_PM_STATE_ENTRY:
 		stop_sw = false;
 		recover = false;
+		if (usbpd_pm_cp_cooling_down(pdpm))
+			break;
 
 		usbpd_pm_check_night_charging_enabled(pdpm);
 		/* update new fcc from bms charge current */
@@ -1565,6 +1580,11 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 			usbpd_pm_move_state(pdpm, PD_PM_STATE_FC2_EXIT);
 			break;
 		} else if (ret == PM_ALGO_RET_CHG_DISABLED) {
+			if (time_after_eq(jiffies, pdpm->last_cp_failure + 60 * HZ))
+				pdpm->cp_failures = 0;
+			if (pdpm->cp_failures < 3)
+				pdpm->cp_failures++;
+			pdpm->last_cp_failure = jiffies;
 			pr_err("Move to switch charging, will try to recover flash charging:%d\n",
 			       ret);
 			recover = true;
@@ -1700,6 +1720,7 @@ static void usbpd_pm_disconnect(struct usbpd_pm *pdpm)
 	};
 
 	cancel_delayed_work_sync(&pdpm->pm_work);
+	pdpm->cp_failures = 0;
 
 #if defined(CONFIG_BQ2597X_CHARGE_PUMP_STANDALONE_MUNCH)
 	pr_err("%s cp close\n", __func__);

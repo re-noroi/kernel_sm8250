@@ -283,6 +283,8 @@ struct usbpd_pm {
 	bool no_need_en_slave_bq;
 	int slave_bq_disabled_check_count;
 	int master_ibus_below_critical_low_count;
+	unsigned long last_cp_failure;
+	unsigned int cp_failures;
 	int chip_ok_count;
 
 	/*unsupport pps ta check count*/
