@@ -21,6 +21,9 @@
 #define LOW_RAM_LIMIT_PAGES (6UL * SZ_1G / PAGE_SIZE)
 #define LOW_RAM_MINFREE_MB 48U
 
+/* Android's perceptible-low adjustment, including more important tasks. */
+#define PERCEPTIBLE_LOW_ADJ 250
+
 /* Kill up to this many victims per reclaim */
 #define MAX_VICTIMS 1024
 
@@ -129,11 +132,11 @@ static unsigned long find_victims(int *vindex)
 		task_bucket[i] = NULL;
 
 		/*
-		 * Accept a partial batch rather than let the size-only sort
-		 * replace background victims with a large foreground app.
-		 * Adj 0 is the last bucket, so no buckets remain to clear.
+		 * Give less important victims a chance to exit before escalating
+		 * to a perceptible task. A fresh scan can still select this bucket
+		 * if pressure persists. Don't retain task pointers across scans.
 		 */
-		if (i == 0 && pages_found)
+		if (i <= PERCEPTIBLE_LOW_ADJ && pages_found)
 			break;
 
 		/* Iterate through every task with this adj */
@@ -170,14 +173,13 @@ static unsigned long find_victims(int *vindex)
 		     sizeof(*victims), victim_cmp, victim_swap);
 
 		/* Stop when we are out of space or have enough pages found */
-		if (*vindex == MAX_VICTIMS || pages_found >= min_free_pages) {
-			/* Zero out any remaining buckets we didn't touch */
-			if (i > min_adj)
-				memset(&task_bucket[min_adj], 0,
-				       (i - min_adj) * sizeof(*task_bucket));
+		if (*vindex == MAX_VICTIMS || pages_found >= min_free_pages)
 			break;
-		}
 	}
+	/* The current bucket was already cleared before either early exit. */
+	if (i > min_adj)
+		memset(&task_bucket[min_adj], 0,
+		       (i - min_adj) * sizeof(*task_bucket));
 	rcu_read_unlock();
 
 	return pages_found;
