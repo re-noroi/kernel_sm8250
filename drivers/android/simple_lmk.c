@@ -409,6 +409,7 @@ static struct mm_struct *next_reap_victim(void)
 static void reap_victims(void)
 {
 	struct mm_struct *mm;
+	bool reaped;
 
 	while ((mm = next_reap_victim())) {
 		if (IS_ERR(mm)) {
@@ -421,11 +422,16 @@ static void reap_victims(void)
 		 * Try to reap the victim. Unflag the mm for exit_mmap() reaping
 		 * and mark it as reaped with MMF_OOM_SKIP if successful.
 		 */
-		if (__oom_reap_task_mm(mm)) {
+		reaped = __oom_reap_task_mm(mm);
+		if (reaped) {
 			clear_bit(MMF_OOM_VICTIM, &mm->flags);
 			set_bit(MMF_OOM_SKIP, &mm->flags);
 		}
 		up_read(&mm->mmap_sem);
+
+		/* Let a contended MMU notifier make progress before retrying. */
+		if (!reaped)
+			schedule_timeout_uninterruptible(1);
 	}
 }
 
