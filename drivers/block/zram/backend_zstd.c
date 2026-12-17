@@ -238,7 +238,7 @@ static int zstd_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 		ret = zstd_decompress_using_ddict(zctx->ctx, req->dst,
 						  req->dst_len, req->src,
 						  req->src_len, zp->ddict);
-	if (zstd_is_error(ret))
+	if (zstd_is_error(ret) || ret != req->dst_len)
 		return -EINVAL;
 	return 0;
 }
