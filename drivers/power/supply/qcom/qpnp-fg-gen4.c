@@ -299,6 +299,7 @@ struct fg_gen4_chip {
 	struct alarm		soc_scale_alarm_timer;
 	struct delayed_work	pl_enable_work;
 #ifdef CONFIG_BATT_VERIFY_BY_DS28E16
+	struct mutex		cycle_sync_lock;
 	struct delayed_work	battery_authentic_work;
 	int			battery_authentic_result;
 	struct delayed_work	ds_romid_work;
@@ -2698,11 +2699,21 @@ static void fg_gen4_post_profile_load(struct fg_gen4_chip *chip)
 			pr_err("Failed to set SDAM cookie, rc=%d\n", rc);
 	}
 
-	/* Restore the cycle counters so that it would be valid at this point */
 	rc = restore_cycle_count(chip->counter);
-	if (rc < 0)
+	if (rc < 0) {
 		pr_err("Error in restoring cycle_count, rc=%d\n", rc);
-
+		return;
+	}
+#ifdef CONFIG_BATT_VERIFY_BY_DS28E16
+	/* Restored history, including zero, is not a new charge cycle. */
+	mutex_lock(&chip->cycle_sync_lock);
+	if (!fg->battery_missing) {
+		rc = get_cycle_count(chip->counter, &fg->cycle_count);
+		if (rc < 0)
+			fg->cycle_count = INT_MIN;
+	}
+	mutex_unlock(&chip->cycle_sync_lock);
+#endif
 }
 
 static void profile_load_work(struct work_struct *work)
@@ -2716,6 +2727,12 @@ static void profile_load_work(struct work_struct *work)
 	u8 val, buf[2];
 	int rc;
 
+#ifdef CONFIG_BATT_VERIFY_BY_DS28E16
+	mutex_lock(&chip->cycle_sync_lock);
+	fg->cycle_count = INT_MIN;
+	fg->maxim_cycle_count = INT_MIN;
+	mutex_unlock(&chip->cycle_sync_lock);
+#endif
 	vote(fg->awake_votable, PROFILE_LOAD, true, 0);
 
 	rc = fg_gen4_get_batt_id(chip);
@@ -3847,6 +3864,12 @@ static irqreturn_t fg_batt_missing_irq_handler(int irq, void *data)
 		fg->profile_available = false;
 		fg->profile_load_status = PROFILE_NOT_LOADED;
 		fg->soc_reporting_ready = false;
+#ifdef CONFIG_BATT_VERIFY_BY_DS28E16
+		mutex_lock(&chip->cycle_sync_lock);
+		fg->cycle_count = INT_MIN;
+		fg->maxim_cycle_count = INT_MIN;
+		mutex_unlock(&chip->cycle_sync_lock);
+#endif
 		fg->batt_id_ohms = -EINVAL;
 
 		mutex_lock(&chip->ttf->lock);
@@ -4644,49 +4667,46 @@ static void ds_page0_work(struct work_struct *work)
 	}
 }
 
-#define MAX_CYCLE_COUNT_CHECK 5
-static int sync_cycle_count(struct fg_gen4_chip *chip)
+static void sync_cycle_count(struct fg_gen4_chip *chip)
 {
 	struct fg_dev *fg = &chip->fg;
-	union power_supply_propval prop = {0, };
-	static int cycle_count_check;
-	int cycle_count;
+	struct power_supply *verify;
+	union power_supply_propval prop = { .intval = 1 };
+	int count, rc;
 
-	get_cycle_count(chip->counter, &cycle_count);
-	if (!fg->max_verify_psy) {
-		fg->max_verify_psy = power_supply_get_by_name("batt_verify");
-		if (!fg->max_verify_psy) {
-			pr_err("Could not find batt_verify_psy\n");
-			return -ENODEV;
-		}
+	mutex_lock(&chip->cycle_sync_lock);
+	if (fg->battery_missing || fg->cycle_count == INT_MIN)
+		goto out;
+
+	rc = get_cycle_count(chip->counter, &count);
+	if (rc < 0 || count == fg->cycle_count)
+		goto out;
+
+	/* Never replay a counter reset or a jump in restored history. */
+	if (count != fg->cycle_count + 1) {
+		fg->cycle_count = count;
+		goto out;
 	}
 
-	if (fg->cycle_count == INT_MIN) {
-		if (cycle_count || cycle_count_check > MAX_CYCLE_COUNT_CHECK)
-			fg->cycle_count = cycle_count;
-		else
-			cycle_count_check++;
-	}
+	verify = power_supply_get_by_name("batt_verify");
+	if (!verify)
+		goto out;
 
-	if (fg->maxim_cycle_count == INT_MIN) {
-		power_supply_get_property(fg->max_verify_psy,
+	/* A lost response does not mean the decrement was not applied. */
+	fg->cycle_count = count;
+	fg->maxim_cycle_count = INT_MIN;
+	rc = power_supply_set_property(verify,
+			POWER_SUPPLY_PROP_MAXIM_BATT_CYCLE_COUNT, &prop);
+	if (!rc)
+		rc = power_supply_get_property(verify,
 				POWER_SUPPLY_PROP_MAXIM_BATT_CYCLE_COUNT, &prop);
+	power_supply_put(verify);
+	if (rc < 0)
+		pr_warn("Could not confirm battery cycle %d: %d\n", count, rc);
+	else
 		fg->maxim_cycle_count = prop.intval;
-	}
-
-	if (fg->cycle_count != INT_MIN && fg->cycle_count < cycle_count) {
-		prop.intval = 1;
-		power_supply_set_property(fg->max_verify_psy,
-				POWER_SUPPLY_PROP_MAXIM_BATT_CYCLE_COUNT, &prop);
-		power_supply_get_property(fg->max_verify_psy,
-				POWER_SUPPLY_PROP_MAXIM_BATT_CYCLE_COUNT, &prop);
-		fg->maxim_cycle_count = prop.intval;
-		pr_info("fg cycle_count[%d], last cycle_count[%d], dc_value[%d]\n",
-					cycle_count, fg->cycle_count, fg->maxim_cycle_count);
-		fg->cycle_count++;
-	}
-
-	return 0;
+out:
+	mutex_unlock(&chip->cycle_sync_lock);
 }
 
 #endif
@@ -5150,7 +5170,7 @@ static int fg_psy_get_property(struct power_supply *psy,
 		rc = power_supply_get_property(fg->max_verify_psy,
 					POWER_SUPPLY_PROP_ROMID, &b_val);
 		if (rc < 0)
-			return rc;
+			return -ENODATA;
 		memcpy(pval->arrayval, b_val.arrayval, 8);
 		memcpy(chip->ds_romid, b_val.arrayval, 8);
 		break;
@@ -5173,7 +5193,7 @@ static int fg_psy_get_property(struct power_supply *psy,
 		rc = power_supply_get_property(fg->max_verify_psy,
 					POWER_SUPPLY_PROP_DS_STATUS, &b_val);
 		if (rc < 0)
-			return rc;
+			return -ENODATA;
 		memcpy(pval->arrayval, b_val.arrayval, 8);
 		memcpy(chip->ds_status, b_val.arrayval, 8);
 		break;
@@ -5184,7 +5204,7 @@ static int fg_psy_get_property(struct power_supply *psy,
 		rc = power_supply_get_property(fg->max_verify_psy,
 					POWER_SUPPLY_PROP_PAGE0_DATA, &b_val);
 		if (rc < 0)
-			return rc;
+			return -ENODATA;
 		memcpy(pval->arrayval, b_val.arrayval, 16);
 		memcpy(chip->ds_page0, b_val.arrayval, 16);
 		break;
@@ -7438,6 +7458,9 @@ static int fg_gen4_probe(struct platform_device *pdev)
 	mutex_init(&fg->charge_full_lock);
 	mutex_init(&chip->soc_scale_lock);
 	mutex_init(&chip->esr_calib_lock);
+#ifdef CONFIG_BATT_VERIFY_BY_DS28E16
+	mutex_init(&chip->cycle_sync_lock);
+#endif
 	init_completion(&fg->soc_update);
 	init_completion(&fg->soc_ready);
 	init_completion(&chip->mem_attn);
