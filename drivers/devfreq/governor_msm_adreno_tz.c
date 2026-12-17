@@ -409,9 +409,7 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 		unsigned int refresh_rate = dsi_panel_get_refresh_rate();
 		u64 busy = priv->bin.busy_time;
 
-		if (refresh_rate >= 120)
-			busy += busy >> 1;
-		else if (refresh_rate == 90)
+		if (refresh_rate >= 120 || refresh_rate == 90)
 			busy += busy >> 2;
 
 		/* Keep the biased sample within the interval sent to TZ. */
