@@ -31,6 +31,9 @@ enum print_reason {
 };
 
 #define DEFAULT_VOTER			"DEFAULT_VOTER"
+#ifdef CONFIG_BYPASS_CHARGING
+#define BYPASS_VOTER			"BYPASS_VOTER"
+#endif
 #define USER_VOTER			"USER_VOTER"
 #define INPUT_SUSPEND_VOTER		"INPUT_SUSPEND_VOTER"
 #define PD_VOTER			"PD_VOTER"

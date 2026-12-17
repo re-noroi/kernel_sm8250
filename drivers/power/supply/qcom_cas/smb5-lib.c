@@ -2542,6 +2542,10 @@ int smblib_get_prop_input_suspend(struct smb_charger *chg,
 				  union power_supply_propval *val)
 {
 	val->intval = get_effective_result(chg->input_suspend_votable);
+#ifdef CONFIG_BYPASS_CHARGING
+	if (is_client_vote_enabled(chg->chg_disable_votable, BYPASS_VOTER))
+		val->intval = 1;
+#endif
 
 	return 0;
 }
@@ -3296,7 +3300,17 @@ int smblib_set_prop_input_suspend(struct smb_charger *chg,
 {
 	int rc;
 
-	vote(chg->input_suspend_votable, USER_VOTER, val->intval ? true : false, 0);
+#ifdef CONFIG_BYPASS_CHARGING
+	/* Leave the adapter online while the user suspends battery charging. */
+	rc = vote(chg->input_suspend_votable, USER_VOTER, false, 0);
+	if (rc < 0)
+		return rc;
+	rc = vote(chg->chg_disable_votable, BYPASS_VOTER, !!val->intval, 0);
+#else
+	rc = vote(chg->input_suspend_votable, USER_VOTER, !!val->intval, 0);
+#endif
+	if (rc < 0)
+		return rc;
 
 	power_supply_changed(chg->batt_psy);
 
