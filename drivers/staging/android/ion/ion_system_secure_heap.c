@@ -330,16 +330,6 @@ static int ion_system_secure_heap_map_user(struct ion_heap *mapper,
 	return -EINVAL;
 }
 
-static int ion_system_secure_heap_shrink(struct ion_heap *heap, gfp_t gfp_mask,
-					 int nr_to_scan)
-{
-	struct ion_system_secure_heap *secure_heap = container_of(heap,
-						struct ion_system_secure_heap,
-						heap);
-
-	return secure_heap->sys_heap->ops->shrink(secure_heap->sys_heap,
-						gfp_mask, nr_to_scan);
-}
 
 static struct ion_heap_ops system_secure_heap_ops = {
 	.allocate = ion_system_secure_heap_allocate,
@@ -347,7 +337,7 @@ static struct ion_heap_ops system_secure_heap_ops = {
 	.map_kernel = ion_system_secure_heap_map_kernel,
 	.unmap_kernel = ion_system_secure_heap_unmap_kernel,
 	.map_user = ion_system_secure_heap_map_user,
-	.shrink = ion_system_secure_heap_shrink,
+	/* The system heap shrinker already covers the secure pools. */
 };
 
 struct ion_heap *ion_system_secure_heap_create(struct ion_platform_heap *unused)
