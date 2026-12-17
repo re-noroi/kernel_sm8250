@@ -715,6 +715,7 @@ void kgsl_pwrctrl_set_constraint(struct kgsl_device *device,
 	 * as the current one, update ownership and timestamp.
 	 */
 	if ((pwrc_old->type == KGSL_CONSTRAINT_NONE) ||
+		time_after(jiffies, pwrc_old->expires) ||
 		(constraint < pwrc_old->hint.pwrlevel.level)) {
 		pwrc_old->type = pwrc->type;
 		pwrc_old->sub_type = pwrc->sub_type;
