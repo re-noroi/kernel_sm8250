@@ -5149,6 +5149,8 @@ static int fg_psy_get_property(struct power_supply *psy,
 
 		rc = power_supply_get_property(fg->max_verify_psy,
 					POWER_SUPPLY_PROP_ROMID, &b_val);
+		if (rc < 0)
+			return rc;
 		memcpy(pval->arrayval, b_val.arrayval, 8);
 		memcpy(chip->ds_romid, b_val.arrayval, 8);
 		break;
@@ -5170,6 +5172,8 @@ static int fg_psy_get_property(struct power_supply *psy,
 
 		rc = power_supply_get_property(fg->max_verify_psy,
 					POWER_SUPPLY_PROP_DS_STATUS, &b_val);
+		if (rc < 0)
+			return rc;
 		memcpy(pval->arrayval, b_val.arrayval, 8);
 		memcpy(chip->ds_status, b_val.arrayval, 8);
 		break;
@@ -5179,6 +5183,8 @@ static int fg_psy_get_property(struct power_supply *psy,
 
 		rc = power_supply_get_property(fg->max_verify_psy,
 					POWER_SUPPLY_PROP_PAGE0_DATA, &b_val);
+		if (rc < 0)
+			return rc;
 		memcpy(pval->arrayval, b_val.arrayval, 16);
 		memcpy(chip->ds_page0, b_val.arrayval, 16);
 		break;
