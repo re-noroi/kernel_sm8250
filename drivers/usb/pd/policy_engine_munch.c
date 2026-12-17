@@ -1027,7 +1027,9 @@ static int pd_select_pdo_for_bq(struct usbpd *pd, int pdo_pos, int uv, int ua)
 		usbpd_err(&pd->dev, "Only Fixed or Programmable PDOs supported\n");
 		return -ENOTSUPP;
 	}
-	usbpd_info(&pd->dev, "pdo_set:%d, uv:%d, ua:%d\n", pdo_pos, uv, ua);
+	/* dev_dbg is redirected to dev_err here. Keep normal requests in IPC. */
+	ipc_log_string(usbpd_ipc_log, "%s: %s: pdo_set:%d, uv:%d, ua:%d\n",
+		       dev_name(&pd->dev), __func__, pdo_pos, uv, ua);
 
 	pd->requested_current = curr;
 	pd->requested_pdo = pdo_pos;
