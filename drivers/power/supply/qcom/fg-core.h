@@ -543,7 +543,7 @@ struct fg_dev {
 	int			fake_temp;
 	int			fake_authentic;
 	int			fake_chip_ok;
-	int			maxim_cycle_count;
+
 	struct work_struct	esr_filter_work;
 	struct alarm		esr_filter_alarm;
 	ktime_t			last_delta_temp_time;

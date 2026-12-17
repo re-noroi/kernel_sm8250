@@ -2733,7 +2733,6 @@ static void profile_load_work(struct work_struct *work)
 #ifdef CONFIG_BATT_VERIFY_BY_DS28E16
 	mutex_lock(&chip->cycle_sync_lock);
 	fg->cycle_count = INT_MIN;
-	fg->maxim_cycle_count = INT_MIN;
 	mutex_unlock(&chip->cycle_sync_lock);
 #endif
 	vote(fg->awake_votable, PROFILE_LOAD, true, 0);
@@ -3870,7 +3869,6 @@ static irqreturn_t fg_batt_missing_irq_handler(int irq, void *data)
 #ifdef CONFIG_BATT_VERIFY_BY_DS28E16
 		mutex_lock(&chip->cycle_sync_lock);
 		fg->cycle_count = INT_MIN;
-		fg->maxim_cycle_count = INT_MIN;
 		mutex_unlock(&chip->cycle_sync_lock);
 #endif
 		fg->batt_id_ohms = -EINVAL;
@@ -4697,17 +4695,11 @@ static void sync_cycle_count(struct fg_gen4_chip *chip)
 
 	/* A lost response does not mean the decrement was not applied. */
 	fg->cycle_count = count;
-	fg->maxim_cycle_count = INT_MIN;
 	rc = power_supply_set_property(verify,
 			POWER_SUPPLY_PROP_MAXIM_BATT_CYCLE_COUNT, &prop);
-	if (!rc)
-		rc = power_supply_get_property(verify,
-				POWER_SUPPLY_PROP_MAXIM_BATT_CYCLE_COUNT, &prop);
 	power_supply_put(verify);
 	if (rc < 0)
-		pr_warn("Could not confirm battery cycle %d: %d\n", count, rc);
-	else
-		fg->maxim_cycle_count = prop.intval;
+		pr_warn("Battery cycle %d update failed: %d\n", count, rc);
 out:
 	mutex_unlock(&chip->cycle_sync_lock);
 }
@@ -7435,7 +7427,6 @@ static int fg_gen4_probe(struct platform_device *pdev)
 	fg->fake_temp = -EINVAL;
 	fg->fake_authentic = -EINVAL;
 	fg->fake_chip_ok = -EINVAL;
-	fg->maxim_cycle_count = INT_MIN;
 	chip->vbat_critical_low_count = 0;
 	fg->param.smooth_batt_soc = 0;
 	fg->param.smooth_low_batt_soc = 0;
