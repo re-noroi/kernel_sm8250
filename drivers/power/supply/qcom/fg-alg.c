@@ -184,29 +184,6 @@ void cycle_count_update(struct cycle_counter *counter, int batt_soc,
 }
 
 /**
- * get_bucket_cycle_count -
- * @counter: Cycle counter object
- *
- * Returns the cycle counter for a SOC bucket.
- *
- */
-static int get_bucket_cycle_count(struct cycle_counter *counter)
-{
-	int count;
-
-	if (!counter)
-		return 0;
-
-	if ((counter->id <= 0) || (counter->id > BUCKET_COUNT))
-		return -EINVAL;
-
-	mutex_lock(&counter->lock);
-	count = counter->count[counter->id - 1];
-	mutex_unlock(&counter->lock);
-	return count;
-}
-
-/**
  * get_cycle_count -
  * @counter: Cycle counter object
  * @count: Average cycle count returned to the caller
@@ -216,17 +193,12 @@ static int get_bucket_cycle_count(struct cycle_counter *counter)
  */
 int get_cycle_count(struct cycle_counter *counter, int *count)
 {
-	int i, rc, temp = 0;
+	int i, temp = 0;
 
-	for (i = 1; i <= BUCKET_COUNT; i++) {
-		counter->id = i;
-		rc = get_bucket_cycle_count(counter);
-		if (rc < 0) {
-			pr_err("Couldn't get cycle count rc=%d\n", rc);
-			return rc;
-		}
-		temp += rc;
-	}
+	mutex_lock(&counter->lock);
+	for (i = 0; i < BUCKET_COUNT; i++)
+		temp += counter->count[i];
+	mutex_unlock(&counter->lock);
 
 	/*
 	 * Normalize the counter across each bucket so that we can get
@@ -247,25 +219,14 @@ int get_cycle_count(struct cycle_counter *counter, int *count)
  */
 int get_cycle_counts(struct cycle_counter *counter, const char **buf)
 {
-	int i, rc, len = 0;
+	int i, len = 0;
 
-	for (i = 1; i <= BUCKET_COUNT; i++) {
-		counter->id = i;
-		rc = get_bucket_cycle_count(counter);
-		if (rc < 0) {
-			pr_err("Couldn't get cycle count rc=%d\n", rc);
-			return rc;
-		}
-
-		if (sizeof(counter->str_buf) - len < 8) {
-			pr_err("Invalid length %d\n", len);
-			return -EINVAL;
-		}
-
-		len += snprintf(counter->str_buf + len, 8, "%d ", rc);
-	}
-
-	counter->str_buf[len] = '\0';
+	mutex_lock(&counter->lock);
+	for (i = 0; i < BUCKET_COUNT; i++)
+		len += scnprintf(counter->str_buf + len,
+				 sizeof(counter->str_buf) - len, "%u ",
+				 counter->count[i]);
+	mutex_unlock(&counter->lock);
 	*buf = counter->str_buf;
 	return 0;
 }
