@@ -45,9 +45,6 @@
 
 bool off_charge_flag;
 static bool first_boot_flag;
-#ifdef CONFIG_BYPASS_CHARGING
-static int bypass_charging = 0;
-#endif
 
 static void update_sw_icl_max(struct smb_charger *chg, int pst);
 static int smblib_get_prop_typec_mode(struct smb_charger *chg);
@@ -902,6 +899,7 @@ int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable)
 	union power_supply_propval pval = {0,};
 	int rc = 0;
 	int termi = -220, batt_temp = 0;
+	bool temp_valid;
 
 	if (!chg->bms_psy)
 		return 0;
@@ -930,15 +928,13 @@ int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable)
 		enable = false;
 	}
 
-	/*if temp > 450 or temp < 100 do not set fastcharge flag*/
 	rc = power_supply_get_property(chg->bms_psy,
 				POWER_SUPPLY_PROP_TEMP, &pval);
-	if (rc < 0) {
+	temp_valid = !rc;
+	if (!temp_valid) {
 		smblib_err(chg, "Couldn't get bms temperature:%d\n", rc);
-		/* Apply the requested mode with a neutral temperature so the
-		 * FCC and float-voltage votes below are not skipped. */
-		batt_temp = (chg->chg_warm_threshold +
-			     chg->chg_cool_threshold) / 2;
+		/* Keep the non-FFC voltage and current limits on read failure. */
+		enable = false;
 	} else {
 		batt_temp = pval.intval;
 		if (enable && (batt_temp >= chg->chg_warm_threshold ||
@@ -976,8 +972,8 @@ int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable)
 set_term:
 	smb5_config_iterm(chg, termi, 50);
 
-	if (batt_temp < chg->chg_warm_threshold
-			&& batt_temp > chg->chg_cool_threshold) {
+	if (!temp_valid || (batt_temp < chg->chg_warm_threshold &&
+			    batt_temp > chg->chg_cool_threshold)) {
 		rc = vote(chg->fcc_votable, PD_VERIFED_VOTER,
 			!enable, PD_UNVERIFED_CURRENT);
 	}
@@ -3204,23 +3200,10 @@ int smblib_set_prop_input_suspend(struct smb_charger *chg,
 	}
 
 #ifdef CONFIG_BYPASS_CHARGING
-	/* 0 resumes charging.  Any nonzero value suspends it.  Value 2 also
-	 * requests bypass mode: the system runs from the adapter while the
-	 * battery is not charged. */
-	if (val->intval) {
-		rc = vote(chg->chg_disable_votable, BYPASS_VOTER, true, 0);
-		bypass_charging = (val->intval == 2);
-	} else {
-		rc = vote(chg->chg_disable_votable, BYPASS_VOTER, false, 0);
-		bypass_charging = false;
-	}
-
- 	if (rc < 0) {
-  		smblib_err(chg, "Couldn't vote to %d input_suspend rc=%d\n",
-  			val->intval, rc);
-  		return rc;
-  	}
-
+	/* Suspend battery charging without changing thermal policy. */
+	rc = vote(chg->chg_disable_votable, BYPASS_VOTER, !!val->intval, 0);
+	if (rc < 0)
+		return rc;
 #endif
 	power_supply_changed(chg->batt_psy);
 	return rc;
@@ -3618,11 +3601,6 @@ static void smblib_thermal_setting_work(struct work_struct *work)
 	struct smb_charger *chg = container_of(work, struct smb_charger,
 			thermal_setting_work.work);
 
-#ifdef CONFIG_BYPASS_CHARGING
-	if (bypass_charging)
-		chg->pps_thermal_level = 0;
-#endif
-
 	if (chg->pps_thermal_level > chg->system_temp_level) {
 		if (chg->pps_thermal_level - chg->system_temp_level >= 2)
 			chg->pps_thermal_level -= 2;
@@ -3680,11 +3658,6 @@ int smblib_set_prop_system_temp_level(struct smb_charger *chg,
 			THERMAL_DAEMON_VOTER, true, 0);
 
 	vote(chg->chg_disable_votable, THERMAL_DAEMON_VOTER, false, 0);
-#endif
-
-#ifdef CONFIG_BYPASS_CHARGING
-	if (bypass_charging)
-		chg->system_temp_level = 0;
 #endif
 
 	if (chg->pd_active == POWER_SUPPLY_PD_PPS_ACTIVE)
