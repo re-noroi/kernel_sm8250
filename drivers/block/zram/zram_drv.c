@@ -2009,7 +2009,7 @@ static int recompress_slot(struct zram *zram, u32 index, struct page *page,
 	 * we still have the old object in the mem_pool.
 	 */
 	ret = zs_store(zram->mem_pool, &zram->recomp_handle, zstrm->buffer,
-		       comp_len_new, GFP_NOIO | __GFP_NOWARN |
+		       comp_len_new, GFP_NOWAIT | __GFP_NOWARN |
 		       __GFP_HIGHMEM | __GFP_MOVABLE);
 	zcomp_cstrm_put(zstrm);
 	if (ret)
