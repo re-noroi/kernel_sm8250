@@ -318,15 +318,14 @@ static void scan_and_kill(void)
 	/*
 	 * Sort the victims by descending order of anonymous pages so the reaper
 	 * thread can prioritize reaping the victims with the most anonymous
-	 * pages first. Then wake the reaper thread if it's asleep. The lock
-	 * orders the needs_reap store before waitqueue_active().
+	 * pages first. Use the waitqueue lock to order the wakeup against
+	 * the reaper preparing to sleep.
 	 */
 	write_lock(&mm_free_lock);
 	sort(victims, nr_to_kill, sizeof(*victims), victim_cmp, victim_swap);
 	atomic_set(&needs_reap, 1);
 	write_unlock(&mm_free_lock);
-	if (waitqueue_active(&reaper_waitq))
-		wake_up(&reaper_waitq);
+	wake_up(&reaper_waitq);
 
 	/* Wait until all the victims die or until the timeout is reached */
 	if (!wait_for_completion_timeout(&reclaim_done, RECLAIM_EXPIRES))
