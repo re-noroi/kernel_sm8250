@@ -4,6 +4,7 @@
  */
 
 #include <linux/devfreq.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/msm_adreno_devfreq.h>
 #include <linux/slab.h>
@@ -100,24 +101,22 @@ static const struct device_attribute *gpubw_attr_list[] = {
 };
 
 static u32 generate_hint(struct devfreq_msm_adreno_tz_data *priv, int level,
-		unsigned long freq, unsigned long minfreq)
+		unsigned long freq, unsigned long minfreq, u64 norm_ab)
 {
 	int act_level;
-	int norm_max_cycles;
-	int norm_cycles;
-	int wait_active_percent;
-	int gpu_percent;
+	u64 norm_cycles;
+	u64 wait_active_percent, gpu_percent;
 
 	level = 0;
 
-	norm_max_cycles = (unsigned int)(priv->bus.ram_time) /
-			(unsigned int) priv->bus.total_time;
-	norm_cycles = (unsigned int)(priv->bus.ram_time + priv->bus.ram_wait) /
-			(unsigned int) priv->bus.total_time;
-	wait_active_percent = (100 * (unsigned int)priv->bus.ram_wait) /
-			(unsigned int) priv->bus.ram_time;
-	gpu_percent = (100 * (unsigned int)priv->bus.gpu_time) /
-			(unsigned int) priv->bus.total_time;
+	norm_cycles = div64_u64(priv->bus.ram_time + priv->bus.ram_wait,
+				priv->bus.total_time);
+	if (!priv->bus.ram_time)
+		wait_active_percent = priv->bus.ram_wait ? 100 : 0;
+	else
+		wait_active_percent = div64_u64(100 * priv->bus.ram_wait,
+						priv->bus.ram_time);
+	gpu_percent = div64_u64(100 * priv->bus.gpu_time, priv->bus.total_time);
 
 	/*
 	 * If there's a new high watermark, update the cutoffs and send the
@@ -125,8 +124,8 @@ static u32 generate_hint(struct devfreq_msm_adreno_tz_data *priv, int level,
 	 * Otherwise check the current value against the current
 	 * cutoffs.
 	 */
-	if (norm_max_cycles > priv->bus.max && priv->bus.floating) {
-		_update_cutoff(priv, norm_max_cycles);
+	if (norm_ab > priv->bus.max && priv->bus.floating) {
+		_update_cutoff(priv, norm_ab);
 		return BUSMON_FLAG_FAST_HINT;
 	}
 
@@ -137,7 +136,7 @@ static u32 generate_hint(struct devfreq_msm_adreno_tz_data *priv, int level,
 		return BUSMON_FLAG_FAST_HINT;
 
 	/* GPU votes for IB not AB so don't under vote the system */
-	norm_cycles = (100 * norm_cycles) / TARGET;
+	norm_cycles = div_u64(100 * norm_cycles, TARGET);
 	act_level = max_t(int, priv->bus.index[level], 0);
 	act_level = min_t(int, act_level, priv->bus.num - 1);
 
@@ -170,17 +169,16 @@ static int devfreq_gpubw_get_target(struct devfreq *df,
 			struct msm_busmon_extended_profile,
 			profile);
 	struct devfreq_dev_status *stats = &df->last_status;
-	struct xstats b;
-	int result;
-	int level = 0;
-	int norm_ab;
+	struct xstats b = { 0 };
+	int result, level;
+	u64 norm_ab;
 	unsigned long ab_mbytes = 0;
 
 	/*
 	 * Normalized AB should at max usage be the gpu_bimc frequency in MHz.
 	 * Start with a reasonable value and let the system push it up to max.
 	 */
-	static int norm_ab_max = 300;
+	static u64 norm_ab_max = 300;
 
 	if (priv == NULL)
 		return 0;
@@ -188,36 +186,39 @@ static int devfreq_gpubw_get_target(struct devfreq *df,
 	stats->private_data = &b;
 
 	result = devfreq_update_stats(df);
+	stats->private_data = NULL;
+	if (result)
+		return result;
 
 	*freq = stats->current_frequency;
+	level = devfreq_get_freq_level(df, *freq);
+	if (level < 0)
+		return level;
+	if (!stats->total_time)
+		return 0;
 
 	priv->bus.total_time += stats->total_time;
 	priv->bus.gpu_time += stats->busy_time;
 	priv->bus.ram_time += b.ram_time;
 	priv->bus.ram_wait += b.ram_wait;
 
-	level = devfreq_get_freq_level(df, stats->current_frequency);
-
 	if (priv->bus.total_time < bus_profile->sampling_ms)
-		return result;
+		return 0;
 
+	norm_ab = div64_u64(priv->bus.ram_time, priv->bus.total_time);
 	bus_profile->flag = generate_hint(priv, priv->bus.index[level], *freq,
-			b.gpu_minfreq);
+			b.gpu_minfreq, norm_ab);
 
 	/* Calculate the AB vote based on bus width if defined */
 	if (priv->bus.width) {
-		norm_ab =  (unsigned int)priv->bus.ram_time /
-			(unsigned int) priv->bus.total_time;
 		/* Calculate AB in Mega Bytes and roundup in BW_STEP */
 		ab_mbytes = (norm_ab * priv->bus.width * 1000000ULL) >> 20;
 		bus_profile->ab_mbytes = roundup(ab_mbytes, BW_STEP);
 	} else if (bus_profile->flag) {
 		/* Re-calculate the AB percentage for a new IB vote */
-		norm_ab =  (unsigned int)priv->bus.ram_time /
-			(unsigned int) priv->bus.total_time;
 		if (norm_ab > norm_ab_max)
 			norm_ab_max = norm_ab;
-		bus_profile->percent_ab = (100 * norm_ab) / norm_ab_max;
+		bus_profile->percent_ab = div64_u64(100 * norm_ab, norm_ab_max);
 	}
 
 	gpubw_reset_sample(priv);
