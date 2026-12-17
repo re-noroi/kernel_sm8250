@@ -1793,6 +1793,11 @@ static int smb5_usb_set_prop(struct power_supply *psy,
 		smblib_set_prop_usb_voltage_max_limit(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_PD_AUTHENTICATION:
+		/* Accessory probes must not repeatedly reprogram an idle BMS. */
+		if (chg->sink_src_mode == SRC_MODE && !chg->pr_swap_in_progress &&
+		    !val->intval && !chg->pd_verifed && !chg->power_good_en &&
+		    !smblib_get_fastcharge_mode(chg))
+			break;
 		chg->pd_verifed = val->intval;
 		pr_err("set pd_verifed =%d\n", chg->pd_verifed );
 		/*if set pd authentication auto set fastcharge mode*/
