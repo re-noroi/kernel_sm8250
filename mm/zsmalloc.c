@@ -506,15 +506,20 @@ static bool valid_unallocated_handle(const struct zs_handle *handle)
 
 /* zpool driver */
 
-#ifdef CONFIG_ZPOOL
+#if IS_REACHABLE(CONFIG_ZPOOL)
 
-static void *zs_zpool_create(const char *name, gfp_t gfp)
+/* zpool separates allocation from writes and passes no length on reads. */
+struct zs_zpool_handle {
+	struct zs_handle handle;
+	size_t size;
+};
+
+static int __zs_store(struct zs_pool *pool, struct zs_handle *handle,
+		      const void *src, size_t size, gfp_t gfp);
+
+static void *zs_zpool_create(const char *name, gfp_t gfp,
+			     const struct zpool_ops *ops, struct zpool *zpool)
 {
-	/*
-	 * Ignore global gfp flags: zs_malloc() may be invoked from
-	 * different contexts and its caller must provide a valid
-	 * gfp mask.
-	 */
 	return zs_create_pool(name);
 }
 
@@ -526,34 +531,64 @@ static void zs_zpool_destroy(void *pool)
 static int zs_zpool_malloc(void *pool, size_t size, gfp_t gfp,
 			unsigned long *handle)
 {
-	struct zs_handle *zh = zs_malloc(pool, size, gfp);
+	struct zs_zpool_handle *zh;
+	int ret;
 
-	if (IS_ERR(zh))
-		return PTR_ERR(zh);
+	zh = kmalloc(sizeof(*zh), gfp & ~(__GFP_HIGHMEM | __GFP_MOVABLE |
+					 __GFP_CMA));
+	if (!zh)
+		return -ENOMEM;
+
+	zs_handle_init(&zh->handle);
+	zh->size = size;
+	ret = __zs_store(pool, &zh->handle, NULL, size, gfp);
+	if (ret) {
+		kfree(zh);
+		return ret;
+	}
 	*handle = (unsigned long)zh;
 	return 0;
 }
+
 static void zs_zpool_free(void *pool, unsigned long handle)
 {
-	zs_free(pool, (struct zs_handle *)handle);
+	struct zs_zpool_handle *zh = (struct zs_zpool_handle *)handle;
+
+	zs_free(pool, &zh->handle);
+	kfree(zh);
 }
 
 static void *zs_zpool_obj_read_begin(void *pool, unsigned long handle,
 				     void *local_copy)
 {
-	return zs_obj_read_begin(pool, (struct zs_handle *)handle, local_copy);
+	struct zs_zpool_handle *zh = (struct zs_zpool_handle *)handle;
+
+	return zs_obj_read_begin(pool, &zh->handle, zh->size, local_copy);
 }
 
 static void zs_zpool_obj_read_end(void *pool, unsigned long handle,
 				  void *handle_mem)
 {
-	zs_obj_read_end(pool, (struct zs_handle *)handle, handle_mem);
+	struct zs_zpool_handle *zh = (struct zs_zpool_handle *)handle;
+
+	zs_obj_read_end(pool, &zh->handle, zh->size, handle_mem);
 }
 
 static void zs_zpool_obj_write(void *pool, unsigned long handle,
 			       void *handle_mem, size_t mem_len)
 {
-	zs_obj_write(pool, (struct zs_handle *)handle, handle_mem, mem_len);
+	struct zs_zpool_handle *zh = (struct zs_zpool_handle *)handle;
+	struct scatterlist sg[2];
+	size_t copied;
+
+	if (WARN_ON_ONCE(mem_len > zh->size) || !mem_len)
+		return;
+
+	/* Pin the backing pages against migration for the whole copy. */
+	zs_obj_read_sg_begin(pool, &zh->handle, sg, mem_len);
+	copied = sg_copy_from_buffer(sg, sg_nents(sg), handle_mem, mem_len);
+	zs_obj_read_sg_end(pool, &zh->handle);
+	WARN_ON_ONCE(copied != mem_len);
 }
 
 static u64 zs_zpool_total_size(void *pool)
@@ -1241,7 +1276,6 @@ void *zs_obj_read_begin(struct zs_pool *pool, const struct zs_handle *handle,
 	/* Guarantee we can get zspage from handle safely */
 	read_lock(&pool->lock);
 	obj = handle_to_obj(handle);
-	obj = handle_to_obj(handle);
 	obj_to_location(obj, &page, &obj_idx);
 	zspage = get_zspage(page);
 
@@ -1462,24 +1496,9 @@ static unsigned long obj_malloc(struct zs_pool *pool,
 }
 
 
-/**
- * zs_store() - Allocate block of given size from pool and copy data into it.
- * @pool: pool to allocate from
- * @handle: handle to store allocated object in
- * @src: data to copy into the allocated object
- * @size: size of block to allocate
- * @gfp: gfp flags when allocating object
- *
- * Allocation requests with size > ZS_MAX_ALLOC_SIZE will fail.
- * zsmalloc keeps a back-pointer to @handle and updates it asynchronously
- * when the object moves, so @handle must be unsigned-long aligned, must
- * not be on the stack or modified/copied by the caller, and must remain
- * allocated until zs_free() or zs_rebind_handle().
- *
- * Return: 0 on success, negative error code otherwise.
- */
-int zs_store(struct zs_pool *pool, struct zs_handle *handle, const void *src,
-	     size_t size, gfp_t gfp)
+/* A NULL source reserves an object for a later zpool write. */
+static int __zs_store(struct zs_pool *pool, struct zs_handle *handle,
+		      const void *src, size_t size, gfp_t gfp)
 {
 	struct size_class *class;
 	unsigned long obj;
@@ -1508,7 +1527,8 @@ int zs_store(struct zs_pool *pool, struct zs_handle *handle, const void *src,
 		zspage_read_lock(zspage);
 		spin_unlock(&class->lock);
 
-		obj_write(class, zspage, obj, src, size);
+		if (src)
+			obj_write(class, zspage, obj, src, size);
 		zspage_read_unlock(zspage);
 		return 0;
 	}
@@ -1525,7 +1545,8 @@ int zs_store(struct zs_pool *pool, struct zs_handle *handle, const void *src,
 	 * and without zspage_read_lock().
 	 */
 	obj = obj_malloc(pool, zspage, handle);
-	obj_write(class, zspage, obj, src, size);
+	if (src)
+		obj_write(class, zspage, obj, src, size);
 
 	spin_lock(&class->lock);
 	newfg = get_fullness_group(class, zspage);
@@ -1539,6 +1560,30 @@ int zs_store(struct zs_pool *pool, struct zs_handle *handle, const void *src,
 	spin_unlock(&class->lock);
 
 	return 0;
+}
+
+/**
+ * zs_store() - Allocate block of given size from pool and copy data into it.
+ * @pool: pool to allocate from
+ * @handle: handle to store allocated object in
+ * @src: data to copy into the allocated object
+ * @size: size of block to allocate
+ * @gfp: gfp flags when allocating object
+ *
+ * Allocation requests with size > ZS_MAX_ALLOC_SIZE will fail.
+ * zsmalloc keeps a back-pointer to @handle and updates it asynchronously
+ * when the object moves, so @handle must be unsigned-long aligned, must
+ * not be on the stack or modified/copied by the caller, and must remain
+ * allocated until zs_free() or zs_rebind_handle().
+ *
+ * Return: 0 on success, negative error code otherwise.
+ */
+int zs_store(struct zs_pool *pool, struct zs_handle *handle, const void *src,
+	     size_t size, gfp_t gfp)
+{
+	if (WARN_ON_ONCE(!src))
+		return -EINVAL;
+	return __zs_store(pool, handle, src, size, gfp);
 }
 EXPORT_SYMBOL_GPL(zs_store);
 
@@ -2561,7 +2606,7 @@ static int __init zs_init(void)
 	if (ret)
 		goto out;
 
-#ifdef CONFIG_ZPOOL
+#if IS_REACHABLE(CONFIG_ZPOOL)
 	zpool_register_driver(&zs_zpool_driver);
 #endif
 
@@ -2573,7 +2618,7 @@ out:
 
 static void __exit zs_exit(void)
 {
-#ifdef CONFIG_ZPOOL
+#if IS_REACHABLE(CONFIG_ZPOOL)
 	zpool_unregister_driver(&zs_zpool_driver);
 #endif
 	zsmalloc_unmount();
