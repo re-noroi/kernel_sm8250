@@ -25,6 +25,8 @@
 #include <linux/swap.h>
 #include <linux/slab.h>
 #include <linux/sysctl.h>
+#include <linux/jump_label.h>
+#include <linux/mutex.h>
 #include <linux/bitmap.h>
 #include <linux/signal.h>
 #include <linux/printk.h>
@@ -2894,6 +2896,37 @@ int proc_dointvec_minmax(struct ctl_table *table, int write,
 				do_proc_dointvec_minmax_conv, &param);
 }
 
+int proc_do_static_key(struct ctl_table *table, int write,
+		       void __user *buffer, size_t *lenp, loff_t *ppos)
+{
+	static DEFINE_MUTEX(static_key_mutex);
+	struct static_key *key = table->data;
+	int val, ret;
+	struct ctl_table tmp = {
+		.procname = table->procname,
+		.data = &val,
+		.maxlen = sizeof(val),
+		.mode = table->mode,
+		.extra1 = &zero,
+		.extra2 = &one,
+	};
+
+	if (write && !capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	mutex_lock(&static_key_mutex);
+	val = static_key_enabled(key);
+	ret = proc_dointvec_minmax(&tmp, write, buffer, lenp, ppos);
+	if (write && !ret) {
+		if (val)
+			static_key_enable(key);
+		else
+			static_key_disable(key);
+	}
+	mutex_unlock(&static_key_mutex);
+	return ret;
+}
+
 /**
  * struct do_proc_douintvec_minmax_conv_param - proc_douintvec_minmax() range checking structure
  * @min: pointer to minimum allowable value
@@ -3505,6 +3538,12 @@ int proc_douintvec_capacity(struct ctl_table *table, int write,
 
 
 #else /* CONFIG_PROC_SYSCTL */
+
+int proc_do_static_key(struct ctl_table *table, int write,
+		       void __user *buffer, size_t *lenp, loff_t *ppos)
+{
+	return -ENOSYS;
+}
 
 int proc_dostring(struct ctl_table *table, int write,
 		  void __user *buffer, size_t *lenp, loff_t *ppos)
