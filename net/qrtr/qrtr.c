@@ -734,13 +734,16 @@ static struct sk_buff *qrtr_get_backup(size_t len)
 {
 	struct sk_buff *skb = NULL;
 
+	if (len > QRTR_BACKUP_HI_SIZE)
+		return NULL;
+
 	if (len <= QRTR_BACKUP_LO_SIZE)
 		skb = skb_dequeue(&qrtr_backup_lo);
-	else if (len <= QRTR_BACKUP_HI_SIZE)
+	if (!skb && len >= QRTR_BACKUP_LO_SIZE)
 		skb = skb_dequeue(&qrtr_backup_hi);
 
-	if (skb)
-		queue_work(system_unbound_wq, &qrtr_backup_work);
+	/* A failed refill can leave no buffers to trigger the next one. */
+	queue_work(system_unbound_wq, &qrtr_backup_work);
 
 	return skb;
 }
