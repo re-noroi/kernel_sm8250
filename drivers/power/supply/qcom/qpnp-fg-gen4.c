@@ -1528,13 +1528,14 @@ static int fg_gen4_get_cc_soc_sw(void *data, int *cc_soc_sw)
 static int fg_gen4_restore_count(void *data, u16 *buf, int length)
 {
 	struct fg_gen4_chip *chip = data;
-	int id, rc = 0;
+	u16 counts[BUCKET_COUNT];
+	int id, rc;
 	u8 tmp[2];
 
 	if (!chip)
 		return -ENODEV;
 
-	if (!buf || length > BUCKET_COUNT)
+	if (!buf || length <= 0 || length > BUCKET_COUNT)
 		return -EINVAL;
 
 	for (id = 0; id < length; id++) {
@@ -1545,13 +1546,15 @@ static int fg_gen4_restore_count(void *data, u16 *buf, int length)
 			rc = fg_sram_read(&chip->fg, CYCLE_COUNT_WORD + id,
 					CYCLE_COUNT_OFFSET, (u8 *)tmp, 2,
 					FG_IMA_DEFAULT);
-		if (rc < 0)
+		if (rc < 0) {
 			pr_err("failed to read bucket %d rc=%d\n", id, rc);
-		else
-			*buf++ = tmp[0] | tmp[1] << 8;
+			return rc;
+		}
+		counts[id] = tmp[0] | tmp[1] << 8;
 	}
 
-	return rc;
+	memcpy(buf, counts, length * sizeof(*buf));
+	return 0;
 }
 
 static int fg_gen4_store_count(void *data, u16 *buf, int id, int length)
