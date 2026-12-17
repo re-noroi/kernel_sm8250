@@ -488,39 +488,38 @@ static struct notifier_block vmpressure_notif = {
 	.priority = INT_MAX
 };
 
-/* Initialize Simple LMK when lmkd in Android writes to the minfree parameter */
-static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
+static int __init simple_lmk_init(void)
 {
-	static atomic_t init_done = ATOMIC_INIT(0);
+	unsigned long ram_pages = READ_ONCE(totalram_pages);
+	unsigned int target_mb = CONFIG_ANDROID_SIMPLE_LMK_MINFREE;
 	struct task_struct *thread;
 
-	if (!atomic_cmpxchg(&init_done, 0, 1)) {
-		unsigned long ram_pages = READ_ONCE(totalram_pages);
-		unsigned int target_mb = CONFIG_ANDROID_SIMPLE_LMK_MINFREE;
+	if (ram_pages <= LOW_RAM_LIMIT_PAGES)
+		target_mb = min(target_mb, LOW_RAM_MINFREE_MB);
+	min_free_pages = target_mb * (SZ_1M / PAGE_SIZE);
+	pr_info("Usable RAM: %lu MiB, reclaim target: %u MiB\n",
+		ram_pages / (SZ_1M / PAGE_SIZE), target_mb);
 
-		if (ram_pages <= LOW_RAM_LIMIT_PAGES)
-			target_mb = min(target_mb, LOW_RAM_MINFREE_MB);
-		min_free_pages = target_mb * (SZ_1M / PAGE_SIZE);
-		pr_info("Usable RAM: %lu MiB, reclaim target: %u MiB\n",
-			ram_pages / (SZ_1M / PAGE_SIZE), target_mb);
+	thread = kthread_run(simple_lmk_reaper_thread, NULL, "simple_lmkd_reaper");
+	BUG_ON(IS_ERR(thread));
+	thread = kthread_run(simple_lmk_reclaim_thread, NULL, "simple_lmkd");
+	BUG_ON(IS_ERR(thread));
+	BUG_ON(vmpressure_notifier_register(&vmpressure_notif));
+	return 0;
+}
 
-		thread = kthread_run(simple_lmk_reaper_thread, NULL,
-				     "simple_lmkd_reaper");
-		BUG_ON(IS_ERR(thread));
-		thread = kthread_run(simple_lmk_reclaim_thread, NULL,
-				     "simple_lmkd");
-		BUG_ON(IS_ERR(thread));
-		BUG_ON(vmpressure_notifier_register(&vmpressure_notif));
-	}
+/* Run after vmpressure_global_init(), without waiting for Android userspace. */
+late_initcall_sync(simple_lmk_init);
 
+/* Older lmkd probes this writable parameter to select the kernel LMK. */
+static int simple_lmk_minfree_set(const char *val, const struct kernel_param *kp)
+{
 	return 0;
 }
 
 static const struct kernel_param_ops simple_lmk_init_ops = {
-	.set = simple_lmk_init_set
+	.set = simple_lmk_minfree_set,
 };
-
-/* Needed to prevent Android from thinking there's no LMK and thus rebooting */
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "lowmemorykiller."
 module_param_cb(minfree, &simple_lmk_init_ops, NULL, 0200);
