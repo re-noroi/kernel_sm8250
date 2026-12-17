@@ -472,40 +472,34 @@ static int ion_system_heap_shrink(struct ion_heap *heap, gfp_t gfp_mask,
 {
 	struct ion_system_heap *sys_heap;
 	int nr_total = 0;
-	int i, j, nr_freed = 0;
-	int only_scan = 0;
+	int i, j, remaining = nr_to_scan;
 	struct ion_page_pool *pool;
 
 	sys_heap = container_of(heap, struct ion_system_heap, heap);
 
-	if (!nr_to_scan)
-		only_scan = 1;
-
-	/* shrink the pools starting from lower order ones */
+	/* A zero request counts every pool without reclaiming pages. */
 	for (i = NUM_ORDERS - 1; i >= 0; i--) {
-		nr_freed = 0;
-
 		for (j = 0; j < VMID_LAST; j++) {
-			if (is_secure_vmid_valid(j))
-				nr_freed +=
-					ion_secure_page_pool_shrink(sys_heap,
-								    j, i,
-								    nr_to_scan);
+			if (!is_secure_vmid_valid(j))
+				continue;
+			nr_total += ion_secure_page_pool_shrink(sys_heap, j, i,
+							       remaining);
+			if (nr_to_scan && nr_total >= nr_to_scan)
+				return nr_total;
+			remaining = nr_to_scan ? nr_to_scan - nr_total : 0;
 		}
 
 		pool = sys_heap->uncached_pools[i];
-		nr_freed += ion_page_pool_shrink(pool, gfp_mask, nr_to_scan);
+		nr_total += ion_page_pool_shrink(pool, gfp_mask, remaining);
+		if (nr_to_scan && nr_total >= nr_to_scan)
+			break;
+		remaining = nr_to_scan ? nr_to_scan - nr_total : 0;
 
 		pool = sys_heap->cached_pools[i];
-		nr_freed += ion_page_pool_shrink(pool, gfp_mask, nr_to_scan);
-		nr_total += nr_freed;
-
-		if (!only_scan) {
-			nr_to_scan -= nr_freed;
-			/* shrink completed */
-			if (nr_to_scan <= 0)
-				break;
-		}
+		nr_total += ion_page_pool_shrink(pool, gfp_mask, remaining);
+		if (nr_to_scan && nr_total >= nr_to_scan)
+			break;
+		remaining = nr_to_scan ? nr_to_scan - nr_total : 0;
 	}
 
 	return nr_total;
