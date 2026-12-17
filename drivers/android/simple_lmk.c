@@ -41,6 +41,7 @@ struct victim_info {
 	unsigned long size;
 	unsigned long rank;
 	short adj;
+	bool shared_peer;
 };
 
 static struct victim_info victims[MAX_VICTIMS] __cacheline_aligned_in_smp;
@@ -180,11 +181,63 @@ static void size_candidate(struct victim_info *v)
 	v->rank = anon + (swap >> 1);
 }
 
+/* Reuse the consumed bucket links until the final dispatch list is built. */
+static int unlock_candidate(struct task_struct *tsk)
+{
+	int count = 0;
+
+	while (tsk) {
+		struct task_struct *next = tsk->simple_lmk_next;
+
+		task_unlock(tsk);
+		tsk = next;
+		count++;
+	}
+	return count;
+}
+
+/* Non-vfork CLONE_VM groups normally share an adjustment. */
+static bool join_candidate(struct task_struct *tsk, int first, int end)
+{
+	int i;
+
+	if (!test_bit(MMF_MULTIPROCESS, &tsk->mm->flags))
+		return false;
+
+	for (i = first; i < end; i++) {
+		if (victims[i].mm == tsk->mm) {
+			tsk->simple_lmk_next = victims[i].tsk;
+			victims[i].tsk = tsk;
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Don't reap a shared mm while an unselected group still uses it. */
+static bool all_owners_selected(struct victim_info *v)
+{
+	struct task_struct *p, *tsk;
+	int owners = 0;
+
+	if (!test_bit(MMF_MULTIPROCESS, &v->mm->flags))
+		return true;
+
+	for (tsk = v->tsk; tsk; tsk = tsk->simple_lmk_next)
+		owners++;
+	for_each_process(p) {
+		if (!(p->flags & PF_KTHREAD) && process_shares_mm(p, v->mm))
+			owners--;
+	}
+	return !owners;
+}
+
 static unsigned long find_victims(int *vindex)
 {
 	short i, min_adj = SHRT_MAX, max_adj = 0;
 	unsigned long pages_found = 0;
-	struct task_struct *tsk;
+	struct task_struct *tsk, *next;
+	int nr_locked = 0;
 
 	rcu_read_lock();
 	for_each_process(tsk) {
@@ -215,7 +268,7 @@ static unsigned long find_victims(int *vindex)
 
 	/* Start searching for victims from the highest adj (least important) */
 	for (i = max_adj; i >= min_adj; i--) {
-		int old_vindex;
+		int j, old_vindex;
 
 		tsk = task_bucket[i];
 		if (!tsk)
@@ -234,26 +287,42 @@ static unsigned long find_victims(int *vindex)
 
 		/* Iterate through every task with this adj */
 		old_vindex = *vindex;
-		do {
+		for (; tsk && nr_locked < MAX_VICTIMS; tsk = next) {
 			struct task_struct *vtsk;
 
+			next = tsk->simple_lmk_next;
 			vtsk = find_lock_task_mm(tsk);
 			if (!vtsk)
 				continue;
+			/* A vfork child temporarily borrows its parent's mm. */
+			if (vtsk->vfork_done) {
+				task_unlock(vtsk);
+				continue;
+			}
+			nr_locked++;
+			if (join_candidate(vtsk, old_vindex, *vindex))
+				continue;
 
-			/* Store this potential victim away for later */
+			vtsk->simple_lmk_next = NULL;
+			victims[*vindex].shared_peer = false;
 			victims[*vindex].adj = i;
 			victims[*vindex].tsk = vtsk;
 			victims[*vindex].mm = vtsk->mm;
-			size_candidate(&victims[*vindex]);
+			(*vindex)++;
+		}
 
-			/* Count the number of pages that have been found */
-			pages_found += victims[*vindex].size;
+		for (j = old_vindex; j < *vindex; ) {
+			struct victim_info *v = &victims[j];
 
-			/* Make sure there's space left in the victim array */
-			if (++*vindex == MAX_VICTIMS)
-				break;
-		} while ((tsk = tsk->simple_lmk_next));
+			if (!all_owners_selected(v)) {
+				nr_locked -= unlock_candidate(v->tsk);
+				*v = victims[--*vindex];
+				continue;
+			}
+			size_candidate(v);
+			pages_found += v->size;
+			j++;
+		}
 
 		/* Go to the next bucket if nothing was found */
 		if (*vindex == old_vindex)
@@ -264,7 +333,7 @@ static unsigned long find_victims(int *vindex)
 		     sizeof(*victims), victim_cmp, victim_swap);
 
 		/* Stop when we are out of space or have enough pages found */
-		if (*vindex == MAX_VICTIMS || pages_found >= min_free_pages)
+		if (nr_locked == MAX_VICTIMS || pages_found >= min_free_pages)
 			break;
 	}
 	/* The current bucket was already cleared before either early exit. */
@@ -289,9 +358,8 @@ static int process_victims(int vlen)
 		struct victim_info *victim = &victims[i];
 		struct task_struct *vtsk = victim->tsk;
 
-		/* The victim's mm lock is taken in find_victims; release it */
 		if (pages_found >= min_free_pages) {
-			task_unlock(vtsk);
+			unlock_candidate(vtsk);
 		} else {
 			pages_found += victim->size;
 			nr_to_kill++;
@@ -308,16 +376,34 @@ static int revalidate_victims(int nr)
 
 	for (i = 0; i < nr; i++) {
 		struct victim_info *v = &victims[i];
+		struct task_struct *tsk;
 
-		if (READ_ONCE(v->tsk->signal->oom_score_adj) < v->adj) {
-			task_unlock(v->tsk);
+		for (tsk = v->tsk; tsk; tsk = tsk->simple_lmk_next) {
+			if (READ_ONCE(tsk->signal->oom_score_adj) < v->adj)
+				break;
+		}
+		if (tsk) {
+			unlock_candidate(v->tsk);
 			continue;
 		}
 		if (kept != i)
 			victims[kept] = *v;
 		kept++;
 	}
-	return kept;
+
+	/* Restore one slot per signal and completion, not per page budget. */
+	nr = kept;
+	for (i = 0; i < kept; i++) {
+		struct task_struct *tsk = victims[i].tsk->simple_lmk_next;
+
+		for (; tsk; tsk = tsk->simple_lmk_next) {
+			victims[nr] = victims[i];
+			victims[nr].tsk = tsk;
+			victims[nr].shared_peer = true;
+			victims[nr++].size = 0;
+		}
+	}
+	return nr;
 }
 
 static void set_task_rt_prio(struct task_struct *tsk, int priority)
@@ -399,8 +485,10 @@ static void scan_and_kill(void)
 
 		/* Sample before SIGKILL; these are estimates, not freed RAM. */
 		stats.victims++;
-		stats.anon_pages += get_mm_counter(mm, MM_ANONPAGES);
-		stats.swap_pages += get_mm_counter(mm, MM_SWAPENTS);
+		if (!victim->shared_peer) {
+			stats.anon_pages += get_mm_counter(mm, MM_ANONPAGES);
+			stats.swap_pages += get_mm_counter(mm, MM_SWAPENTS);
+		}
 		if (adj < 0)
 			stats.adj_negative++;
 		else if (!adj)
