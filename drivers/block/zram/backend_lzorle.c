@@ -43,18 +43,21 @@ static int lzorle_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 static int lzorle_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 			     struct zcomp_req *req)
 {
+	size_t dlen = req->dst_len;
 	int ret;
 
 	ret = lzo1x_decompress_safe(req->src, req->src_len,
-				    req->dst, &req->dst_len);
-	return ret == LZO_E_OK ? 0 : ret;
+				    req->dst, &dlen);
+	if (ret != LZO_E_OK)
+		return ret;
+	return dlen == req->dst_len ? 0 : -EINVAL;
 }
 
 const struct zcomp_ops backend_lzorle = {
 	.compress	= lzorle_compress,
 	.decompress	= lzorle_decompress,
-	.create_ctx	= lzorle_create,
-	.destroy_ctx	= lzorle_destroy,
+	.create_cctx	= lzorle_create,
+	.destroy_cctx	= lzorle_destroy,
 	.setup_params	= lzorle_setup_params,
 	.release_params	= lzorle_release_params,
 	.name		= "lzo-rle",

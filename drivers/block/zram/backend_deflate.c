@@ -13,11 +13,6 @@
 #define DEFLATE_DEF_WINBITS		11
 #define DEFLATE_DEF_MEMLEVEL		MAX_MEM_LEVEL
 
-struct deflate_ctx {
-	struct z_stream_s cctx;
-	struct z_stream_s dctx;
-};
-
 static void deflate_release_params(struct zcomp_params *params)
 {
 }
@@ -30,70 +25,78 @@ static int deflate_setup_params(struct zcomp_params *params)
 	return 0;
 }
 
-static void deflate_destroy(struct zcomp_ctx *ctx)
+static void deflate_destroy_cctx(struct zcomp_ctx *ctx)
 {
-	struct deflate_ctx *zctx = ctx->context;
+	struct z_stream_s *stream = ctx->context;
 
-	if (!zctx)
-		return;
-
-	if (zctx->cctx.workspace) {
-		zlib_deflateEnd(&zctx->cctx);
-		vfree(zctx->cctx.workspace);
-	}
-	if (zctx->dctx.workspace) {
-		zlib_inflateEnd(&zctx->dctx);
-		vfree(zctx->dctx.workspace);
-	}
-	kfree(zctx);
+	zlib_deflateEnd(stream);
+	vfree(stream->workspace);
+	kfree(stream);
 }
 
-static int deflate_create(struct zcomp_params *params, struct zcomp_ctx *ctx)
+static void deflate_destroy_dctx(struct zcomp_ctx *ctx)
 {
-	struct deflate_ctx *zctx;
+	struct z_stream_s *stream = ctx->context;
+
+	zlib_inflateEnd(stream);
+	vfree(stream->workspace);
+	kfree(stream);
+}
+
+static int deflate_create(struct zcomp_params *params, struct zcomp_ctx *ctx,
+			  bool compress)
+{
+	struct z_stream_s *stream;
 	size_t sz;
 	int ret;
 
-	zctx = kzalloc(sizeof(*zctx), GFP_KERNEL);
-	if (!zctx)
+	stream = kzalloc(sizeof(*stream), GFP_KERNEL);
+	if (!stream)
 		return -ENOMEM;
 
-	ctx->context = zctx;
-	sz = zlib_deflate_workspacesize(-DEFLATE_DEF_WINBITS, MAX_MEM_LEVEL);
-	zctx->cctx.workspace = vzalloc(sz);
-	if (!zctx->cctx.workspace)
-		goto error;
+	if (compress)
+		sz = zlib_deflate_workspacesize(-DEFLATE_DEF_WINBITS,
+					       DEFLATE_DEF_MEMLEVEL);
+	else
+		sz = zlib_inflate_workspacesize();
+	stream->workspace = vzalloc(sz);
+	if (!stream->workspace) {
+		kfree(stream);
+		return -ENOMEM;
+	}
 
-	ret = zlib_deflateInit2(&zctx->cctx, params->level, Z_DEFLATED,
-				-DEFLATE_DEF_WINBITS, DEFLATE_DEF_MEMLEVEL,
-				Z_DEFAULT_STRATEGY);
-	if (ret != Z_OK)
-		goto error;
+	if (compress)
+		ret = zlib_deflateInit2(stream, params->level, Z_DEFLATED,
+					-DEFLATE_DEF_WINBITS, DEFLATE_DEF_MEMLEVEL,
+					Z_DEFAULT_STRATEGY);
+	else
+		ret = zlib_inflateInit2(stream, -DEFLATE_DEF_WINBITS);
+	if (ret != Z_OK) {
+		vfree(stream->workspace);
+		kfree(stream);
+		return -EINVAL;
+	}
 
-	sz = zlib_inflate_workspacesize();
-	zctx->dctx.workspace = vzalloc(sz);
-	if (!zctx->dctx.workspace)
-		goto error;
-
-	ret = zlib_inflateInit2(&zctx->dctx, -DEFLATE_DEF_WINBITS);
-	if (ret != Z_OK)
-		goto error;
-
+	ctx->context = stream;
 	return 0;
+}
 
-error:
-	deflate_destroy(ctx);
-	return -EINVAL;
+static int deflate_create_cctx(struct zcomp_params *params, struct zcomp_ctx *ctx)
+{
+	return deflate_create(params, ctx, true);
+}
+
+static int deflate_create_dctx(struct zcomp_params *params, struct zcomp_ctx *ctx)
+{
+	return deflate_create(params, ctx, false);
 }
 
 static int deflate_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 			    struct zcomp_req *req)
 {
-	struct deflate_ctx *zctx = ctx->context;
-	struct z_stream_s *deflate;
+	struct z_stream_s *deflate = ctx->context;
 	int ret;
 
-	deflate = &zctx->cctx;
 	ret = zlib_deflateReset(deflate);
 	if (ret != Z_OK)
 		return -EINVAL;
@@ -115,11 +118,8 @@ static int deflate_decompress(struct zcomp_params *params,
 			      struct zcomp_ctx *ctx,
 			      struct zcomp_req *req)
 {
-	struct deflate_ctx *zctx = ctx->context;
-	struct z_stream_s *inflate;
+	struct z_stream_s *inflate = ctx->context;
 	int ret;
-
-	inflate = &zctx->dctx;
 
 	ret = zlib_inflateReset(inflate);
 	if (ret != Z_OK)
@@ -131,7 +131,7 @@ static int deflate_decompress(struct zcomp_params *params,
 	inflate->avail_out = req->dst_len;
 
 	ret = zlib_inflate(inflate, Z_SYNC_FLUSH);
-	if (ret != Z_STREAM_END)
+	if (ret != Z_STREAM_END || inflate->total_out != req->dst_len)
 		return -EINVAL;
 
 	return 0;
@@ -140,8 +140,10 @@ static int deflate_decompress(struct zcomp_params *params,
 const struct zcomp_ops backend_deflate = {
 	.compress	= deflate_compress,
 	.decompress	= deflate_decompress,
-	.create_ctx	= deflate_create,
-	.destroy_ctx	= deflate_destroy,
+	.create_cctx	= deflate_create_cctx,
+	.destroy_cctx	= deflate_destroy_cctx,
+	.create_dctx	= deflate_create_dctx,
+	.destroy_dctx	= deflate_destroy_dctx,
 	.setup_params	= deflate_setup_params,
 	.release_params	= deflate_release_params,
 	.name		= "deflate",
