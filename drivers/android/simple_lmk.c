@@ -38,6 +38,7 @@ struct victim_info {
 	struct task_struct *tsk;
 	struct mm_struct *mm;
 	unsigned long size;
+	short adj;
 };
 
 static struct victim_info victims[MAX_VICTIMS] __cacheline_aligned_in_smp;
@@ -225,6 +226,7 @@ static unsigned long find_victims(int *vindex)
 				continue;
 
 			/* Store this potential victim away for later */
+			victims[*vindex].adj = i;
 			victims[*vindex].tsk = vtsk;
 			victims[*vindex].mm = vtsk->mm;
 			victims[*vindex].size = get_reclaimable_pages(vtsk->mm);
@@ -286,6 +288,25 @@ static int process_victims(int vlen)
 	return nr_to_kill;
 }
 
+/* Android can promote a process after we snapshot its bucket. */
+static int revalidate_victims(int nr)
+{
+	int i, kept = 0;
+
+	for (i = 0; i < nr; i++) {
+		struct victim_info *v = &victims[i];
+
+		if (READ_ONCE(v->tsk->signal->oom_score_adj) < v->adj) {
+			task_unlock(v->tsk);
+			continue;
+		}
+		if (kept != i)
+			victims[kept] = *v;
+		kept++;
+	}
+	return kept;
+}
+
 static void set_task_rt_prio(struct task_struct *tsk, int priority)
 {
 	const struct sched_param rt_prio = {
@@ -342,6 +363,14 @@ static void scan_and_kill(void)
 	} else {
 		/* Too few pages found, so all the victims need to be killed */
 		nr_to_kill = nr_found;
+	}
+
+	nr_to_kill = revalidate_victims(nr_to_kill);
+	if (!nr_to_kill) {
+		write_lock(&mm_free_lock);
+		reclaim_stats.empty++;
+		write_unlock(&mm_free_lock);
+		return;
 	}
 
 	/*
