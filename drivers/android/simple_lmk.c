@@ -11,9 +11,12 @@
 #include <linux/mm.h>
 #include <linux/moduleparam.h>
 #include <linux/oom.h>
+#include <linux/proc_fs.h>
 #include <linux/sched/mm.h>
+#include <linux/seq_file.h>
 #include <linux/sizes.h>
 #include <linux/sort.h>
+#include <linux/timekeeping.h>
 #include <linux/vmpressure.h>
 #include <uapi/linux/sched/types.h>
 
@@ -23,6 +26,7 @@
 
 /* Android's perceptible-low adjustment, including more important tasks. */
 #define PERCEPTIBLE_LOW_ADJ 250
+#define PRESSURE_THRESHOLD 95
 
 /* Kill up to this many victims per reclaim */
 #define MAX_VICTIMS 1024
@@ -48,6 +52,77 @@ static bool reclaim_active;
 static atomic_t needs_reclaim = ATOMIC_INIT(0);
 static atomic_t needs_reap = ATOMIC_INIT(0);
 static atomic_t nr_killed = ATOMIC_INIT(0);
+
+/* Publish a whole batch under mm_free_lock, never a partial victim list. */
+struct reclaim_stats {
+	unsigned long completed;
+	unsigned long timed_out;
+	unsigned long empty;
+	unsigned long victims;
+	unsigned long adj_negative;
+	unsigned long adj_0;
+	unsigned long adj_1_100;
+	unsigned long adj_101_250;
+	unsigned long adj_251_899;
+	unsigned long adj_900_plus;
+	u64 anon_pages;
+	u64 swap_pages;
+	s64 last_ms;
+	s64 max_ms;
+};
+
+static struct reclaim_stats reclaim_stats;
+static atomic_long_t pressure_events = ATOMIC_LONG_INIT(0);
+static unsigned long last_pressure;
+static atomic_long_t reap_successes = ATOMIC_LONG_INIT(0);
+static atomic_long_t reap_incomplete = ATOMIC_LONG_INIT(0);
+static atomic_long_t reap_lock_retries = ATOMIC_LONG_INIT(0);
+
+#ifdef CONFIG_PROC_FS
+static int simple_lmk_show(struct seq_file *m, void *v)
+{
+	struct reclaim_stats stats;
+	unsigned long success, incomplete, busy;
+
+	read_lock(&mm_free_lock);
+	stats = reclaim_stats;
+	read_unlock(&mm_free_lock);
+	success = atomic_long_read(&reap_successes);
+	incomplete = atomic_long_read(&reap_incomplete);
+	busy = atomic_long_read(&reap_lock_retries);
+
+	seq_printf(m, "usable_ram_mib %lu\n", READ_ONCE(totalram_pages) /
+		   (SZ_1M / PAGE_SIZE));
+	seq_printf(m, "reclaim_target_mib %lu\n", min_free_pages /
+		   (SZ_1M / PAGE_SIZE));
+	seq_printf(m, "timeout_ms %u\n", CONFIG_ANDROID_SIMPLE_LMK_TIMEOUT_MSEC);
+	seq_printf(m, "pressure_threshold %u\n", PRESSURE_THRESHOLD);
+	seq_printf(m, "pressure_events %ld\n", atomic_long_read(&pressure_events));
+	seq_printf(m, "last_pressure %lu\n", READ_ONCE(last_pressure));
+	seq_printf(m, "reclaim_batches %lu\n",
+		   stats.completed + stats.timed_out + stats.empty);
+	seq_printf(m, "completed_batches %lu\n", stats.completed);
+	seq_printf(m, "timed_out_batches %lu\n", stats.timed_out);
+	seq_printf(m, "empty_batches %lu\n", stats.empty);
+	seq_printf(m, "victims_selected %lu\n", stats.victims);
+	seq_printf(m, "adj_negative %lu\n", stats.adj_negative);
+	seq_printf(m, "adj_0 %lu\n", stats.adj_0);
+	seq_printf(m, "adj_1_100 %lu\n", stats.adj_1_100);
+	seq_printf(m, "adj_101_250 %lu\n", stats.adj_101_250);
+	seq_printf(m, "adj_251_899 %lu\n", stats.adj_251_899);
+	seq_printf(m, "adj_900_plus %lu\n", stats.adj_900_plus);
+	seq_printf(m, "selected_anon_kib %llu\n", stats.anon_pages << (PAGE_SHIFT - 10));
+	seq_printf(m, "selected_swap_kib %llu\n", stats.swap_pages << (PAGE_SHIFT - 10));
+	seq_printf(m, "reap_attempts %lu\n", success + incomplete);
+	seq_printf(m, "reap_successes %lu\n", success);
+	seq_printf(m, "reap_retries %lu\n", busy + incomplete);
+	seq_printf(m, "reap_lock_retries %lu\n", busy);
+	seq_printf(m, "reap_incomplete %lu\n", incomplete);
+	seq_printf(m, "last_batch_duration_ms %lld\n", stats.last_ms);
+	seq_printf(m, "max_batch_duration_ms %lld\n", stats.max_ms);
+	return 0;
+}
+#endif
 
 static int victim_cmp(const void *lhs_ptr, const void *rhs_ptr)
 {
@@ -223,6 +298,9 @@ static void scan_and_kill(void)
 {
 	int i, nr_to_kill, nr_found = 0;
 	unsigned long pages_found;
+	struct reclaim_stats stats;
+	ktime_t start = ktime_get();
+	bool completed;
 
 	/*
 	 * Reset nr_victims so the reaper thread and simple_lmk_mm_freed() are
@@ -230,11 +308,15 @@ static void scan_and_kill(void)
 	 */
 	write_lock(&mm_free_lock);
 	nr_victims = 0;
+	stats = reclaim_stats;
 	write_unlock(&mm_free_lock);
 
 	/* Populate the victims array with tasks sorted by adj and then size */
 	pages_found = find_victims(&nr_found);
 	if (unlikely(!nr_found)) {
+		write_lock(&mm_free_lock);
+		reclaim_stats.empty++;
+		write_unlock(&mm_free_lock);
 		pr_err_ratelimited("No processes available to kill!\n");
 		return;
 	}
@@ -274,10 +356,27 @@ static void scan_and_kill(void)
 		struct victim_info *victim = &victims[i];
 		struct task_struct *t, *vtsk = victim->tsk;
 		struct mm_struct *mm = victim->mm;
+		short adj = READ_ONCE(vtsk->signal->oom_score_adj);
+
+		/* Sample before SIGKILL; these are estimates, not freed RAM. */
+		stats.victims++;
+		stats.anon_pages += get_mm_counter(mm, MM_ANONPAGES);
+		stats.swap_pages += get_mm_counter(mm, MM_SWAPENTS);
+		if (adj < 0)
+			stats.adj_negative++;
+		else if (!adj)
+			stats.adj_0++;
+		else if (adj <= 100)
+			stats.adj_1_100++;
+		else if (adj <= PERCEPTIBLE_LOW_ADJ)
+			stats.adj_101_250++;
+		else if (adj < 900)
+			stats.adj_251_899++;
+		else
+			stats.adj_900_plus++;
 
 		pr_info("Killing %s with adj %d to free %lu KiB\n", vtsk->comm,
-			vtsk->signal->oom_score_adj,
-			victim->size << (PAGE_SHIFT - 10));
+			adj, victim->size << (PAGE_SHIFT - 10));
 
 		/* Make the victim reap anonymous memory first in exit_mmap() */
 		set_bit(MMF_OOM_VICTIM, &mm->flags);
@@ -328,13 +427,21 @@ static void scan_and_kill(void)
 	wake_up(&reaper_waitq);
 
 	/* Wait until all the victims die or until the timeout is reached */
-	if (!wait_for_completion_timeout(&reclaim_done, RECLAIM_EXPIRES))
+	completed = wait_for_completion_timeout(&reclaim_done, RECLAIM_EXPIRES);
+	/* Exclude the post-completion sleep from reclaim latency. */
+	stats.last_ms = ktime_ms_delta(ktime_get(), start);
+	stats.max_ms = max(stats.max_ms, stats.last_ms);
+	if (!completed) {
+		stats.timed_out++;
 		pr_info("Timeout hit waiting for victims to die, proceeding\n");
-	else
+	} else {
+		stats.completed++;
 		msleep(28);
+	}
 
 	/* Clean up for future reclaims but let the reaper thread keep going */
 	write_lock(&mm_free_lock);
+	reclaim_stats = stats;
 	reinit_completion(&reclaim_done);
 	reclaim_active = false;
 	nr_killed = (atomic_t)ATOMIC_INIT(0);
@@ -414,6 +521,7 @@ static void reap_victims(void)
 
 	while ((mm = next_reap_victim())) {
 		if (IS_ERR(mm)) {
+			atomic_long_inc(&reap_lock_retries);
 			/* Wait one jiffy before trying to reap again */
 			schedule_timeout_uninterruptible(1);
 			continue;
@@ -431,8 +539,12 @@ static void reap_victims(void)
 		up_read(&mm->mmap_sem);
 
 		/* Let a contended MMU notifier make progress before retrying. */
-		if (!reaped)
+		if (!reaped) {
+			atomic_long_inc(&reap_incomplete);
 			schedule_timeout_uninterruptible(1);
+		} else {
+			atomic_long_inc(&reap_successes);
+		}
 	}
 }
 
@@ -484,7 +596,10 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
-	if (pressure >= 95) {
+	if (pressure >= PRESSURE_THRESHOLD) {
+		/* Several notifications can coalesce into a single scan. */
+		atomic_long_inc(&pressure_events);
+		WRITE_ONCE(last_pressure, pressure);
 		atomic_set(&needs_reclaim, 1);
 		smp_mb__after_atomic();
 		if (waitqueue_active(&oom_waitq))
@@ -522,6 +637,10 @@ static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
 				     "simple_lmkd");
 		BUG_ON(IS_ERR(thread));
 		BUG_ON(vmpressure_notifier_register(&vmpressure_notif));
+#ifdef CONFIG_PROC_FS
+		if (!proc_create_single("simple_lmk", 0400, NULL, simple_lmk_show))
+			pr_warn("Failed to create /proc/simple_lmk\n");
+#endif
 	}
 
 	return 0;
