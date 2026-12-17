@@ -20,6 +20,8 @@
 #include <linux/list.h>
 #include <linux/device.h>
 #include <linux/spinlock.h>
+#include <linux/mutex.h>
+#include "onewire_gpio.h"
 
 #define ow_info pr_info
 #define ow_dbg pr_debug
@@ -77,6 +79,23 @@ static int onewire_major;
 
 static int onewire_gpio_detected;
 static struct onewire_gpio_data *g_onewire_data;
+
+/* The raw spinlock only protects individual GPIO transfers. */
+static DEFINE_MUTEX(onewire_lock);
+
+bool onewire_bus_lock(void)
+{
+	mutex_lock(&onewire_lock);
+	if (g_onewire_data)
+		return true;
+	mutex_unlock(&onewire_lock);
+	return false;
+}
+
+void onewire_bus_unlock(void)
+{
+	mutex_unlock(&onewire_lock);
+}
 
 void Delay_us(unsigned int T)
 {
@@ -289,6 +308,9 @@ static ssize_t onewire_gpio_ow_gpio_store(struct device *dev,
 	if (sscanf(buf, "%1u", &buf_int) != 1)
 		return -EINVAL;
 
+	if (!onewire_bus_lock())
+		return -ENODEV;
+
 	if (buf_int == 0) {
 		ONE_WIRE_OUT_LOW;
 		ow_log("gpio : OUT 0");
@@ -387,6 +409,7 @@ static ssize_t onewire_gpio_ow_gpio_store(struct device *dev,
 		Delay_us(5);
 	}
 
+	onewire_bus_unlock();
 	return count;
 }
 
@@ -428,11 +451,10 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	g_onewire_data = onewire_data;
 	onewire_data->pdev = pdev;
 	platform_set_drvdata(pdev, onewire_data);
 
-	raw_spin_lock_init(&g_onewire_data->lock);
+	raw_spin_lock_init(&onewire_data->lock);
 
 	// pinctrl init
 	retval = onewire_gpio_pinctrl_init(onewire_data);
@@ -495,6 +517,9 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 		goto onewire_syfs_create_link_err;
 	}
 
+	mutex_lock(&onewire_lock);
+	g_onewire_data = onewire_data;
+	mutex_unlock(&onewire_lock);
 	return 0;
 onewire_syfs_create_link_err:
 	if (gpio_is_valid(onewire_data->ow_gpio))
@@ -514,6 +539,10 @@ onewire_parse_dt_err:
 static int onewire_gpio_remove(struct platform_device *pdev)
 {
 	struct onewire_gpio_data *onewire_data = platform_get_drvdata(pdev);
+
+	mutex_lock(&onewire_lock);
+	g_onewire_data = NULL;
+	mutex_unlock(&onewire_lock);
 
 	if (gpio_is_valid(onewire_data->ow_gpio)) {
 		sysfs_remove_file(&pdev->dev.kobj, &dev_attr_ow_gpio.attr);
