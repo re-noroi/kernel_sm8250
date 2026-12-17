@@ -43,18 +43,21 @@ static int lzo_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 static int lzo_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 			  struct zcomp_req *req)
 {
+	size_t dlen = req->dst_len;
 	int ret;
 
 	ret = lzo1x_decompress_safe(req->src, req->src_len,
-				    req->dst, &req->dst_len);
-	return ret == LZO_E_OK ? 0 : ret;
+				    req->dst, &dlen);
+	if (ret != LZO_E_OK)
+		return ret;
+	return dlen == req->dst_len ? 0 : -EINVAL;
 }
 
 const struct zcomp_ops backend_lzo = {
 	.compress	= lzo_compress,
 	.decompress	= lzo_decompress,
-	.create_ctx	= lzo_create,
-	.destroy_ctx	= lzo_destroy,
+	.create_cctx	= lzo_create,
+	.destroy_cctx	= lzo_destroy,
 	.setup_params	= lzo_setup_params,
 	.release_params	= lzo_release_params,
 	.name		= "lzo",

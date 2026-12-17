@@ -48,15 +48,19 @@ static int decompress_842(struct zcomp_params *params, struct zcomp_ctx *ctx,
 			  struct zcomp_req *req)
 {
 	unsigned int dlen = req->dst_len;
+	int ret;
 
-	return sw842_decompress(req->src, req->src_len, req->dst, &dlen);
+	ret = sw842_decompress(req->src, req->src_len, req->dst, &dlen);
+	if (ret)
+		return ret;
+	return dlen == req->dst_len ? 0 : -EINVAL;
 }
 
 const struct zcomp_ops backend_842 = {
 	.compress	= compress_842,
 	.decompress	= decompress_842,
-	.create_ctx	= create_842,
-	.destroy_ctx	= destroy_842,
+	.create_cctx	= create_842,
+	.destroy_cctx	= destroy_842,
 	.setup_params	= setup_params_842,
 	.release_params	= release_params_842,
 	.name		= "842",
