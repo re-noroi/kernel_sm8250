@@ -1615,8 +1615,29 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 		break;
 
 	case PD_PM_STATE_FC2_EXIT:
-		/* select default 5V*/
-		usbpd_select_pdo(pdpm->pd, 1, 0, 0);
+		/* Remove the pump load before dropping PPS to the 5 V PDO. */
+		if (pm_config.cp_sec_enable && pdpm->cp_sec.charge_enabled) {
+			ret = usbpd_pm_enable_cp_sec(pdpm, false);
+			if (usbpd_pm_check_cp_sec_enabled(pdpm) ||
+			    pdpm->cp_sec.charge_enabled || ret) {
+				pr_err("Cannot confirm secondary pump shutdown\n");
+				recover = false;
+			}
+		}
+		if (pdpm->cp.charge_enabled) {
+			ret = usbpd_pm_enable_cp(pdpm, false);
+			if (usbpd_pm_check_cp_enabled(pdpm) ||
+			    pdpm->cp.charge_enabled || ret) {
+				pr_err("Cannot confirm primary pump shutdown\n");
+				recover = false;
+			}
+		}
+
+		ret = usbpd_select_pdo(pdpm->pd, 1, 0, 0);
+		if (ret < 0) {
+			pr_err("Failed to select fallback PDO: %d\n", ret);
+			recover = false;
+		}
 		pdpm->no_need_en_slave_bq = false;
 		pdpm->master_ibus_below_critical_low_count = 0;
 		pdpm->chip_ok_count = 0;
@@ -1634,32 +1655,6 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 
 		msleep(50);
 		usbpd_pm_check_sw_enabled(pdpm);
-#if defined(CONFIG_BQ2597X_CHARGE_PUMP_STANDALONE_MUNCH)
-		if (pm_config.cp_sec_enable && pdpm->cp_sec.charge_enabled) {
-			pr_err("%s PD_PM_STATE_FC2_EXIT cp_sec close\n",
-			       __func__);
-			usbpd_pm_enable_cp_sec(pdpm, false);
-			usbpd_pm_check_cp_sec_enabled(pdpm);
-		}
-
-		if (pdpm->cp.charge_enabled) {
-			pr_err("%s disable_cp\n", __func__);
-			usbpd_pm_enable_cp(pdpm, false);
-			usbpd_pm_check_cp_enabled(pdpm);
-		}
-#else
-		if (pdpm->cp.charge_enabled) {
-			usbpd_pm_enable_cp(pdpm, false);
-			usbpd_pm_check_cp_enabled(pdpm);
-		}
-
-		if (pm_config.cp_sec_enable && pdpm->cp_sec.charge_enabled) {
-			pr_err("%s PD_PM_STATE_FC2_EXIT cp_secclose\n",
-			       __func__);
-			usbpd_pm_enable_cp_sec(pdpm, false);
-			usbpd_pm_check_cp_sec_enabled(pdpm);
-		}
-#endif
 
 		if (recover)
 			usbpd_pm_move_state(pdpm, PD_PM_STATE_ENTRY);
