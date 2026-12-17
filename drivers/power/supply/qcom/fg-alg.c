@@ -169,8 +169,7 @@ void cycle_count_update(struct cycle_counter *counter, int batt_soc,
 			if (counter->started[i] && batt_soc > soc_thresh) {
 				rc = store_cycle_count(counter, i);
 				if (rc < 0)
-					pr_err("Error in storing cycle_ctr rc: %d\n",
-						rc);
+					continue;
 				counter->last_soc[i] = 0;
 				counter->started[i] = false;
 				counter->last_bucket = i;
