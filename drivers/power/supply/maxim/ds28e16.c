@@ -30,7 +30,6 @@
 #include <linux/gpio/consumer.h>
 #include <linux/regmap.h>
 #include <linux/random.h>
-#include <linux/sched.h>
 
 #define ds_info	pr_debug
 #define ds_dbg	pr_debug
@@ -90,40 +89,6 @@ unsigned char mi_page0_data[16] = { 0x00 };
 unsigned char mi_page1_data[16] = { 0x00 };
 unsigned char mi_counter[16] = { 0x00 };
 int mi_auth_result = 0x00;
-
-static void set_sched_affinity_to_current(void)
-{
-	long ret;
-	int current_cpu;
-
-	preempt_disable();
-	current_cpu = smp_processor_id();
-	ret = sched_setaffinity(CURRENT_DS28E16_TASK, cpumask_of(current_cpu));
-	preempt_enable();
-	if (ret) {
-		pr_debug("Setting cpu affinity to current cpu failed(%ld) in %s.\n",
-			ret, __func__);
-	} else {
-		pr_debug("Setting cpu affinity to current cpu(%d) in %s.\n",
-			current_cpu, __func__);
-	}
-}
-
-static void set_sched_affinity_to_all(void)
-{
-	long ret;
-	cpumask_t dstp;
-
-	cpumask_setall(&dstp);
-	ret = sched_setaffinity(CURRENT_DS28E16_TASK, &dstp);
-	if (ret) {
-		pr_debug("Setting cpu affinity to all valid cpus failed(%ld) in %s.\n",
-			ret, __func__);
-	} else {
-		pr_debug("Setting cpu affinity to all valid cpus in %s.\n",
-			__func__);
-	}
-}
 
 unsigned char crc_low_first(unsigned char *ptr, unsigned char len)
 {
@@ -188,16 +153,13 @@ static int ds28el16_Read_RomID_retry(unsigned char *RomID)
 {
 	int i;
 
-	set_sched_affinity_to_current();
 	for (i = 0; i < GET_ROM_ID_RETRY; i++) {
 		ds_dbg("read rom id communication start %d...\n", i);
 
 		if (Read_RomID(RomID) == DS_TRUE) {
-			set_sched_affinity_to_all();
 			return DS_TRUE;
 		}
 	}
-	set_sched_affinity_to_all();
 	return DS_FALSE;
 }
 
@@ -205,16 +167,13 @@ static int ds28el16_get_page_status_retry(unsigned char *data)
 {
 	int i;
 
-	set_sched_affinity_to_current();
 	for (i = 0; i < GET_BLOCK_STATUS_RETRY; i++) {
 		ds_dbg("read page status communication start... %d\n", i);
 
 		if (DS28E16_cmd_readStatus(data) == DS_TRUE) {
-			set_sched_affinity_to_all();
 			return DS_TRUE;
 		}
 	}
-	set_sched_affinity_to_all();
 
 	return DS_FALSE;
 }
@@ -226,16 +185,13 @@ static int ds28el16_get_page_data_retry(int page, unsigned char *data)
 	if (page >= MAX_PAGENUM)
 		return DS_FALSE;
 
-	set_sched_affinity_to_current();
 	for (i = 0; i < GET_USER_MEMORY_RETRY; i++) {
 		ds_dbg("read page data communication start... %d\n", i);
 
 		if (DS28E16_cmd_readMemory(page, data) == DS_TRUE) {
-			set_sched_affinity_to_all();
 			return DS_TRUE;
 		}
 	}
-	set_sched_affinity_to_all();
 
 	return DS_FALSE;
 }
@@ -981,19 +937,16 @@ static int ds28el16_do_authentication(struct ds28e16_data *data)
 
 	ds_log("%s enter\n", __func__);
 
-	set_sched_affinity_to_current();
 	for (i = 0; i < GET_VERIFY_RETRY; i++) {
 		result = AuthenticateDS28E16(auth_ANON, auth_BDCONST, 0,
 					     pagenumber, challenge,
 					     session_seed, S_secret);
 		if (result == DS_TRUE) {
 			data->batt_verified = 1;
-			set_sched_affinity_to_all();
 			ds_log("%s battery verify ok[%d]", __func__, result);
 			return result;
 		}
 	}
-	set_sched_affinity_to_all();
 
 	if (result != DS_TRUE) {
 		data->batt_verified = 0;
@@ -1023,7 +976,7 @@ static enum power_supply_property verify_props[] = {
 	POWER_SUPPLY_PROP_AUTHENTIC,
 };
 
-static int verify_get_property(struct power_supply *psy,
+static int __verify_get_property(struct power_supply *psy,
 			       enum power_supply_property psp,
 			       union power_supply_propval *val)
 {
@@ -1133,7 +1086,7 @@ static int verify_get_property(struct power_supply *psy,
 	return 0;
 }
 
-static int verify_set_property(struct power_supply *psy,
+static int __verify_set_property(struct power_supply *psy,
 			       enum power_supply_property prop,
 			       const union power_supply_propval *val)
 {
@@ -1186,6 +1139,32 @@ static int verify_set_property(struct power_supply *psy,
 	}
 
 	return 0;
+}
+
+static int verify_get_property(struct power_supply *psy,
+			       enum power_supply_property psp,
+			       union power_supply_propval *val)
+{
+	int ret;
+
+	if (!onewire_bus_lock())
+		return -ENODEV;
+	ret = __verify_get_property(psy, psp, val);
+	onewire_bus_unlock();
+	return ret;
+}
+
+static int verify_set_property(struct power_supply *psy,
+			       enum power_supply_property psp,
+			       const union power_supply_propval *val)
+{
+	int ret;
+
+	if (!onewire_bus_lock())
+		return -ENODEV;
+	ret = __verify_set_property(psy, psp, val);
+	onewire_bus_unlock();
+	return ret;
 }
 
 static int verify_prop_is_writeable(struct power_supply *psy,
@@ -1626,40 +1605,74 @@ static ssize_t ds28e16_ds_readstatus_status_read(struct device *dev,
 		status[15]);
 }
 
-static DEVICE_ATTR(ds_readstatus, S_IRUGO, ds28e16_ds_readstatus_status_read,
-		   NULL);
-static DEVICE_ATTR(ds_romid, S_IRUGO, ds28e16_ds_romid_status_read, NULL);
-static DEVICE_ATTR(ds_pagenumber, S_IRUGO | S_IWUSR | S_IWGRP,
-		   ds28e16_ds_pagenumber_status_read,
-		   ds28e16_ds_pagenumber_store);
-static DEVICE_ATTR(ds_pagedata, S_IRUGO | S_IWUSR | S_IWGRP,
-		   ds28e16_ds_pagedata_status_read, ds28e16_ds_pagedata_store);
-static DEVICE_ATTR(ds_time, S_IRUGO | S_IWUSR | S_IWGRP,
-		   ds28e16_ds_time_status_read, ds28e16_ds_time_store);
-static DEVICE_ATTR(ds_session_seed, S_IRUGO | S_IWUSR | S_IWGRP,
-		   ds28e16_ds_session_seed_status_read,
-		   ds28e16_ds_session_seed_store);
-static DEVICE_ATTR(ds_challenge, S_IRUGO | S_IWUSR | S_IWGRP,
-		   ds28e16_ds_challenge_status_read,
-		   ds28e16_ds_challenge_store);
-static DEVICE_ATTR(ds_S_secret, S_IRUGO | S_IWUSR | S_IWGRP,
-		   ds28e16_ds_S_secret_status_read, ds28e16_ds_S_secret_store);
-static DEVICE_ATTR(ds_auth_ANON, S_IRUGO | S_IWUSR | S_IWGRP,
-		   ds28e16_ds_auth_ANON_status_read,
-		   ds28e16_ds_auth_ANON_store);
-static DEVICE_ATTR(ds_auth_BDCONST, S_IRUGO | S_IWUSR | S_IWGRP,
-		   ds28e16_ds_auth_BDCONST_status_read,
-		   ds28e16_ds_auth_BDCONST_store);
-static DEVICE_ATTR(ds_Auth_Result, S_IRUGO, ds28e16_ds_Auth_Result_status_read,
-		   NULL);
+struct ds_attr {
+	struct device_attribute attr;
+	ssize_t (*show)(struct device *dev, struct device_attribute *attr,
+			char *buf);
+	ssize_t (*store)(struct device *dev, struct device_attribute *attr,
+			 const char *buf, size_t count);
+};
+
+static ssize_t ds_attr_show(struct device *dev, struct device_attribute *attr,
+			    char *buf)
+{
+	struct ds_attr *ds = container_of(attr, struct ds_attr, attr);
+	ssize_t ret;
+
+	if (!onewire_bus_lock())
+		return -ENODEV;
+	ret = ds->show(dev, attr, buf);
+	onewire_bus_unlock();
+	return ret;
+}
+
+static ssize_t ds_attr_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct ds_attr *ds = container_of(attr, struct ds_attr, attr);
+	ssize_t ret;
+
+	if (!ds->store)
+		return -EIO;
+	if (!onewire_bus_lock())
+		return -ENODEV;
+	ret = ds->store(dev, attr, buf, count);
+	onewire_bus_unlock();
+	return ret;
+}
+
+#define DS_ATTR(_name, _mode, _store) \
+	static struct ds_attr ds_attr_##_name = { \
+		.attr = __ATTR(ds_##_name, _mode, ds_attr_show, ds_attr_store), \
+		.show = ds28e16_ds_##_name##_status_read, \
+		.store = _store, \
+	}
+
+DS_ATTR(readstatus, 0444, NULL);
+DS_ATTR(romid, 0444, NULL);
+DS_ATTR(pagenumber, 0664, ds28e16_ds_pagenumber_store);
+DS_ATTR(pagedata, 0664, ds28e16_ds_pagedata_store);
+DS_ATTR(time, 0664, ds28e16_ds_time_store);
+DS_ATTR(session_seed, 0664, ds28e16_ds_session_seed_store);
+DS_ATTR(challenge, 0664, ds28e16_ds_challenge_store);
+DS_ATTR(S_secret, 0664, ds28e16_ds_S_secret_store);
+DS_ATTR(auth_ANON, 0664, ds28e16_ds_auth_ANON_store);
+DS_ATTR(auth_BDCONST, 0664, ds28e16_ds_auth_BDCONST_store);
+DS_ATTR(Auth_Result, 0444, NULL);
 
 static struct attribute *ds_attributes[] = {
-	&dev_attr_ds_readstatus.attr,  &dev_attr_ds_romid.attr,
-	&dev_attr_ds_pagenumber.attr,  &dev_attr_ds_pagedata.attr,
-	&dev_attr_ds_time.attr,	       &dev_attr_ds_session_seed.attr,
-	&dev_attr_ds_challenge.attr,   &dev_attr_ds_S_secret.attr,
-	&dev_attr_ds_auth_ANON.attr,   &dev_attr_ds_auth_BDCONST.attr,
-	&dev_attr_ds_Auth_Result.attr, NULL,
+	&ds_attr_readstatus.attr.attr,
+	&ds_attr_romid.attr.attr,
+	&ds_attr_pagenumber.attr.attr,
+	&ds_attr_pagedata.attr.attr,
+	&ds_attr_time.attr.attr,
+	&ds_attr_session_seed.attr.attr,
+	&ds_attr_challenge.attr.attr,
+	&ds_attr_S_secret.attr.attr,
+	&ds_attr_auth_ANON.attr.attr,
+	&ds_attr_auth_BDCONST.attr.attr,
+	&ds_attr_Auth_Result.attr.attr,
+	NULL,
 };
 
 static const struct attribute_group ds_attr_group = {
@@ -1670,36 +1683,21 @@ static const struct attribute_group ds_attr_group = {
 #define VERIFY_MAX_COUNT 5
 static void battery_verify(struct work_struct *work)
 {
-	int result, i;
+	int result;
 	static int count;
 	struct ds28e16_data *data = container_of(work, struct ds28e16_data,
 						 battery_verify_work.work);
 
-	ds_log("%s enter\n", __func__);
-	for (i = 0; i < GET_VERIFY_RETRY; i++) {
-		result = AuthenticateDS28E16(auth_ANON, auth_BDCONST, 0,
-					     pagenumber, challenge,
-					     session_seed, S_secret);
-		if (result == DS_TRUE)
-			break;
-	}
+	if (!onewire_bus_lock())
+		return;
+	result = ds28el16_do_authentication(data);
+	onewire_bus_unlock();
 
-	if (result == DS_TRUE) {
-		data->batt_verified = 1;
-		ds_dbg("%s batt_verified = 1 \n", __func__);
-	} else {
-		data->batt_verified = 0;
-		if (count < VERIFY_MAX_COUNT) {
-			queue_delayed_work(system_power_efficient_wq, 
-				&data->battery_verify_work,
-				msecs_to_jiffies(VERIFY_PERIOD_S));
-			ds_dbg("%s battery verify failed times[%d]", __func__,
-				count);
-			count++;
-		} else {
-			ds_dbg("%s battery verify failed[%d]", __func__,
-				result);
-		}
+	if (result != DS_TRUE && count < VERIFY_MAX_COUNT) {
+		count++;
+		queue_delayed_work(system_power_efficient_wq,
+				   &data->battery_verify_work,
+				   msecs_to_jiffies(VERIFY_PERIOD_S));
 	}
 }
 
@@ -1715,6 +1713,10 @@ static int ds28e16_probe(struct platform_device *pdev)
 
 	if (!pdev->dev.of_node || !of_device_is_available(pdev->dev.of_node))
 		return -ENODEV;
+
+	if (!onewire_bus_lock())
+		return -EPROBE_DEFER;
+	onewire_bus_unlock();
 
 	if (pdev->dev.of_node) {
 		ds28e16_data = devm_kzalloc(
