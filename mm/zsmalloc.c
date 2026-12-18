@@ -140,7 +140,6 @@
 #define ZS_OBJ_PFN_SHIFT	(BITS_PER_LONG - _PFN_BITS)
 
 #define HUGE_BITS	1
-#define FULLNESS_BITS	4
 #define CLASS_BITS	8
 #define MAGIC_VAL_BITS	8
 
@@ -253,7 +252,7 @@ enum class_stat_type {
 };
 
 struct zs_size_stat {
-	unsigned long objs[NR_CLASS_STAT_TYPES];
+	atomic_long_t objs[NR_CLASS_STAT_TYPES];
 };
 
 #ifdef CONFIG_ZSMALLOC_STAT
@@ -339,10 +338,10 @@ struct zspage_lock {
 struct zspage {
 	struct {
 		unsigned int huge:HUGE_BITS;
-		unsigned int fullness:FULLNESS_BITS;
 		unsigned int class:CLASS_BITS + 1;
 		unsigned int magic:MAGIC_VAL_BITS;
 	};
+	unsigned int fullness;
 	unsigned int inuse;
 	unsigned int freeobj;
 	struct page *first_page;
@@ -689,18 +688,18 @@ static struct size_class *lookup_size_class(struct zs_pool *pool, size_t size)
 static inline void class_stat_add(struct size_class *class, int type,
 				  unsigned long cnt)
 {
-	class->stats.objs[type] += cnt;
+	atomic_long_add(cnt, &class->stats.objs[type]);
 }
 
 static inline void class_stat_sub(struct size_class *class, int type,
 				  unsigned long cnt)
 {
-	class->stats.objs[type] -= cnt;
+	atomic_long_sub(cnt, &class->stats.objs[type]);
 }
 
 static inline unsigned long class_stat_read(struct size_class *class, int type)
 {
-	return class->stats.objs[type];
+	return atomic_long_read(&class->stats.objs[type]);
 }
 
 #ifdef CONFIG_ZSMALLOC_STAT
