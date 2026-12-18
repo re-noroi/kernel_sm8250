@@ -654,11 +654,12 @@ static void ssg_prepare_request(struct request *rq, struct bio *bio)
 	rqi = ssg_rq_info(ssg, rq);
 	if (likely(rqi)) {
 		rqi->tgid = task_tgid_nr(current->group_leader);
+		/* Cached requests can be reused with different command flags. */
+		rqi->async_write = ssg_op_is_async_write(rq->cmd_flags);
+		if (rqi->async_write)
+			atomic_inc(&ssg->async_write_rqs);
 		ssg_blkcg_prepare_request(ssg, rqi);
 	}
-
-	if (ssg_op_is_async_write(rq->cmd_flags))
-		atomic_inc(&ssg->async_write_rqs);
 }
 
 static void ssg_finish_request(struct request *rq)
@@ -676,11 +677,10 @@ static void ssg_finish_request(struct request *rq)
 	if (likely(rqi)) {
 		rqi->tgid = 0;
 		rqi->rq_type = RQ_TYPE_UNKNOWN;
+		if (rqi->async_write)
+			atomic_dec(&ssg->async_write_rqs);
 		ssg_blkcg_finish_request(ssg, rqi);
 	}
-
-	if (ssg_op_is_async_write(rq->cmd_flags))
-		atomic_dec(&ssg->async_write_rqs);
 }
 
 static bool ssg_has_work(struct blk_mq_hw_ctx *hctx)
