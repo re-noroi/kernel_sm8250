@@ -433,6 +433,17 @@ static void kcompressd_drain(pg_data_t *pgdat)
 	}
 }
 
+static bool kcompress_fifo_empty(pg_data_t *pgdat)
+{
+	unsigned long flags;
+	bool empty;
+
+	spin_lock_irqsave(&pgdat->kcompress_fifo_lock, flags);
+	empty = kfifo_is_empty(&pgdat->kcompress_fifo);
+	spin_unlock_irqrestore(&pgdat->kcompress_fifo_lock, flags);
+	return empty;
+}
+
 static int kcompressd(void *data)
 {
 	pg_data_t *pgdat = data;
@@ -441,7 +452,7 @@ static int kcompressd(void *data)
 	for (;;) {
 		wait_event_interruptible(pgdat->kcompressd_wait,
 				kthread_should_stop() ||
-				!kfifo_is_empty(&pgdat->kcompress_fifo));
+				!kcompress_fifo_empty(pgdat));
 		kcompressd_drain(pgdat);
 		if (kthread_should_stop())
 			return 0;
