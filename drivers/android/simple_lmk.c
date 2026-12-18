@@ -16,6 +16,7 @@
 #include <linux/seq_file.h>
 #include <linux/sizes.h>
 #include <linux/sort.h>
+#include <linux/swap.h>
 #include <linux/timekeeping.h>
 #include <linux/vmpressure.h>
 #include <uapi/linux/sched/types.h>
@@ -42,6 +43,16 @@ struct victim_info {
 	unsigned long rank;
 	short adj;
 	bool shared_peer;
+	bool same_adj_choice;
+};
+
+/* Zero means no scan pending. Keep the first trigger across coalescing. */
+enum pressure_source {
+	PRESSURE_NORMAL = 1,
+	PRESSURE_BOOSTED,
+	PRESSURE_ZERO_SCAN,
+	PRESSURE_CRITICAL,
+	PRESSURE_SOURCES,
 };
 
 static struct victim_info victims[MAX_VICTIMS] __cacheline_aligned_in_smp;
@@ -78,6 +89,14 @@ struct reclaim_stats {
 	unsigned long adj_101_250;
 	unsigned long adj_251_899;
 	unsigned long adj_900_plus;
+	unsigned long important[PRESSURE_SOURCES];
+	unsigned long important_after_completed;
+	unsigned long important_within_500ms;
+	unsigned long important_same_adj_choice;
+	unsigned long important_swap_half_free;
+	long last_important_swap_free;
+	long last_important_swap_total;
+	s64 last_important_gap_ms;
 	u64 anon_pages;
 	u64 swap_pages;
 	s64 last_ms;
@@ -85,6 +104,7 @@ struct reclaim_stats {
 };
 
 static struct reclaim_stats reclaim_stats = {
+	.last_important_gap_ms = -1,
 	.last_first_reap_ms = -1,
 	.last_mm_release_ms = -1,
 };
@@ -94,7 +114,9 @@ static unsigned long batch_id;
 static ktime_t batch_start;
 static s64 first_reap_ms, mm_release_ms;
 static unsigned long reap_successes, late_reaps;
-static atomic_long_t pressure_events = ATOMIC_LONG_INIT(0);
+static atomic_long_t pressure_events[PRESSURE_SOURCES];
+static ktime_t previous_wait_end;
+static bool previous_completed;
 static unsigned long last_pressure;
 
 static atomic_long_t reap_incomplete = ATOMIC_LONG_INIT(0);
@@ -105,6 +127,14 @@ static int simple_lmk_show(struct seq_file *m, void *v)
 {
 	struct reclaim_stats stats;
 	unsigned long success, late, incomplete, busy;
+	static const char * const sources[PRESSURE_SOURCES] = {
+		[PRESSURE_NORMAL] = "normal",
+		[PRESSURE_BOOSTED] = "stall_boosted",
+		[PRESSURE_ZERO_SCAN] = "zero_scan",
+		[PRESSURE_CRITICAL] = "critical_prio",
+	};
+	unsigned long events[PRESSURE_SOURCES], total = 0;
+	int i;
 
 	read_lock(&mm_free_lock);
 	stats = reclaim_stats;
@@ -120,7 +150,11 @@ static int simple_lmk_show(struct seq_file *m, void *v)
 		   (SZ_1M / PAGE_SIZE));
 	seq_printf(m, "timeout_ms %u\n", CONFIG_ANDROID_SIMPLE_LMK_TIMEOUT_MSEC);
 	seq_printf(m, "pressure_threshold %u\n", PRESSURE_THRESHOLD);
-	seq_printf(m, "pressure_events %ld\n", atomic_long_read(&pressure_events));
+	for (i = PRESSURE_NORMAL; i < PRESSURE_SOURCES; i++) {
+		events[i] = atomic_long_read(&pressure_events[i]);
+		total += events[i];
+	}
+	seq_printf(m, "pressure_events %lu\n", total);
 	seq_printf(m, "last_pressure %lu\n", READ_ONCE(last_pressure));
 	seq_printf(m, "reclaim_batches %lu\n",
 		   stats.completed + stats.timed_out + stats.empty);
@@ -157,6 +191,23 @@ static int simple_lmk_show(struct seq_file *m, void *v)
 	seq_printf(m, "max_first_reap_ms %lld\n", stats.max_first_reap_ms);
 	seq_printf(m, "last_mm_release_ms %lld\n", stats.last_mm_release_ms);
 	seq_printf(m, "max_mm_release_ms %lld\n", stats.max_mm_release_ms);
+	for (i = PRESSURE_NORMAL; i < PRESSURE_SOURCES; i++) {
+		seq_printf(m, "pressure_%s %lu\n", sources[i], events[i]);
+		seq_printf(m, "important_batches_%s %lu\n", sources[i],
+			   stats.important[i]);
+	}
+	seq_printf(m, "important_after_completed %lu\n",
+		   stats.important_after_completed);
+	seq_printf(m, "important_within_500ms %lu\n", stats.important_within_500ms);
+	seq_printf(m, "important_same_adj_choice %lu\n",
+		   stats.important_same_adj_choice);
+	seq_printf(m, "important_swap_half_free %lu\n",
+		   stats.important_swap_half_free);
+	seq_printf(m, "last_important_swap_free_pages %ld\n",
+		   stats.last_important_swap_free);
+	seq_printf(m, "last_important_swap_total_pages %ld\n",
+		   stats.last_important_swap_total);
+	seq_printf(m, "last_important_gap_ms %lld\n", stats.last_important_gap_ms);
 	return 0;
 }
 #endif
@@ -360,6 +411,10 @@ static unsigned long find_victims(int *vindex)
 		if (*vindex == old_vindex)
 			continue;
 
+		/* Count address spaces before either selection pass drops any. */
+		for (j = old_vindex; j < *vindex; j++)
+			victims[j].same_adj_choice = *vindex - old_vindex > 1;
+
 		/* Prefer resident memory within this adjustment bucket. */
 		sort(&victims[old_vindex], *vindex - old_vindex,
 		     sizeof(*victims), victim_cmp, victim_swap);
@@ -447,13 +502,37 @@ static void set_task_rt_prio(struct task_struct *tsk, int priority)
 	sched_setscheduler_nocheck(tsk, SCHED_RR, &rt_prio);
 }
 
-static void scan_and_kill(void)
+/* Only the reclaim thread updates these samples, once per nonempty batch. */
+static void account_important_batch(struct reclaim_stats *stats,
+				    enum pressure_source source, ktime_t start)
+{
+	long available = max(0L, get_nr_swap_pages());
+	long total = 0;
+
+#ifdef CONFIG_SWAP
+	total = READ_ONCE(total_swap_pages);
+#endif
+	stats->important[source]++;
+	if (previous_completed)
+		stats->important_after_completed++;
+	if (stats->completed || stats->timed_out) {
+		stats->last_important_gap_ms = ktime_ms_delta(start, previous_wait_end);
+		if (stats->last_important_gap_ms < 500)
+			stats->important_within_500ms++;
+	}
+	stats->last_important_swap_free = available;
+	stats->last_important_swap_total = total;
+	if (total > 0 && available <= total && available >= DIV_ROUND_UP(total, 2))
+		stats->important_swap_half_free++;
+}
+
+static void scan_and_kill(enum pressure_source source)
 {
 	int i, nr_to_kill, nr_found = 0;
 	unsigned long pages_found;
 	struct reclaim_stats stats;
 	ktime_t start = ktime_get();
-	bool completed;
+	bool completed, important = false, choice = false;
 
 	/*
 	 * Reset nr_victims so the reaper thread and simple_lmk_mm_freed() are
@@ -518,6 +597,14 @@ static void scan_and_kill(void)
 		struct task_struct *t, *vtsk = victim->tsk;
 		struct mm_struct *mm = victim->mm;
 		short adj = READ_ONCE(vtsk->signal->oom_score_adj);
+
+		if (adj >= 0 && adj <= PERCEPTIBLE_LOW_ADJ) {
+			if (!important)
+				account_important_batch(&stats, source, start);
+			important = true;
+			if (adj == victim->adj && victim->same_adj_choice)
+				choice = true;
+		}
 
 		/* Sample before SIGKILL; these are estimates, not freed RAM. */
 		stats.victims++;
@@ -592,6 +679,10 @@ static void scan_and_kill(void)
 
 	/* Wait until all the victims die or until the timeout is reached */
 	completed = wait_for_completion_timeout(&reclaim_done, RECLAIM_EXPIRES);
+	previous_wait_end = ktime_get();
+	previous_completed = completed;
+	if (choice)
+		stats.important_same_adj_choice++;
 	/* Snapshot pending address spaces before dropping the batch. */
 	write_lock(&mm_free_lock);
 	stats.last_ms = ktime_ms_delta(ktime_get(), start);
@@ -637,8 +728,9 @@ static int simple_lmk_reclaim_thread(void *data)
 	set_freezable();
 
 	while (1) {
-		wait_event_freezable(oom_waitq, atomic_read(&needs_reclaim));
-		scan_and_kill();
+		if (wait_event_freezable(oom_waitq, atomic_read(&needs_reclaim)))
+			continue;
+		scan_and_kill(atomic_read(&needs_reclaim));
 		atomic_set(&needs_reclaim, 0);
 	}
 
@@ -796,12 +888,19 @@ static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
 	if (pressure >= PRESSURE_THRESHOLD) {
-		/* Several notifications can coalesce into a single scan. */
-		atomic_long_inc(&pressure_events);
+		const struct vmpressure_sample *sample = data;
+		enum pressure_source source = PRESSURE_NORMAL;
+
+		/* Boosted means stall weighting alone crossed the threshold. */
+		if (sample->critical)
+			source = PRESSURE_CRITICAL;
+		else if (sample->zero_scan)
+			source = PRESSURE_ZERO_SCAN;
+		else if (sample->raw < PRESSURE_THRESHOLD)
+			source = PRESSURE_BOOSTED;
+		atomic_long_inc(&pressure_events[source]);
 		WRITE_ONCE(last_pressure, pressure);
-		atomic_set(&needs_reclaim, 1);
-		smp_mb__after_atomic();
-		if (waitqueue_active(&oom_waitq))
+		if (!atomic_cmpxchg(&needs_reclaim, 0, source))
 			wake_up(&oom_waitq);
 	}
 

@@ -31,6 +31,13 @@ struct vmpressure {
 	rwlock_t users_lock;
 };
 
+/* Valid only during the synchronous global pressure notification. */
+struct vmpressure_sample {
+	unsigned long raw;
+	bool critical;
+	bool zero_scan;
+};
+
 struct mem_cgroup;
 
 extern int vmpressure_notifier_register(struct notifier_block *nb);

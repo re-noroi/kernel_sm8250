@@ -54,11 +54,6 @@ int vmpressure_notifier_unregister(struct notifier_block *nb)
 	return blocking_notifier_chain_unregister(&vmpressure_notifier, nb);
 }
 
-static void vmpressure_notify(unsigned long pressure)
-{
-	blocking_notifier_call_chain(&vmpressure_notifier, pressure, NULL);
-}
-
 /*
  * When there are too little pages left to scan, vmpressure() may miss the
  * critical pressure as number of pages will be less than "window size".
@@ -379,6 +374,7 @@ static void vmpressure_global(gfp_t gfp, unsigned long scanned, bool critical,
 			      unsigned long reclaimed)
 {
 	struct vmpressure *vmpr = &global_vmpressure;
+	struct vmpressure_sample sample;
 	unsigned long pressure;
 	unsigned long stall;
 	unsigned long flags;
@@ -408,13 +404,13 @@ static void vmpressure_global(gfp_t gfp, unsigned long scanned, bool critical,
 	vmpr->stall = 0;
 	spin_unlock_irqrestore(&vmpr->sr_lock, flags);
 
-	if (scanned) {
-		pressure = vmpressure_calc_pressure(scanned, reclaimed);
+	sample.critical = critical;
+	sample.zero_scan = !scanned;
+	sample.raw = scanned ? vmpressure_calc_pressure(scanned, reclaimed) : 100;
+	pressure = sample.raw;
+	if (scanned)
 		pressure = vmpressure_account_stall(pressure, stall, scanned);
-	} else {
-		pressure = 100;
-	}
-	vmpressure_notify(pressure);
+	blocking_notifier_call_chain(&vmpressure_notifier, pressure, &sample);
 }
 
 static void __vmpressure(gfp_t gfp, struct mem_cgroup *memcg, bool critical,
