@@ -62,10 +62,11 @@ static struct workqueue_struct *thermal_passive_wq;
 #ifdef CONFIG_DRM
 struct screen_monitor {
 	struct notifier_block thermal_notifier;
-	int screen_state; /* 1: on; 0:off */
+	int blank;
 };
 
-struct screen_monitor sm;
+/* Preserve the first notification, including an initial powerdown. */
+static struct screen_monitor sm = { .blank = -1 };
 #endif
 
 static struct device thermal_message_dev;
@@ -1714,7 +1715,8 @@ static ssize_t
 thermal_screen_state_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, "%d\n", sm.screen_state);
+	return snprintf(buf, PAGE_SIZE, "%d\n",
+			READ_ONCE(sm.blank) == MI_DRM_BLANK_UNBLANK);
 }
 
 static DEVICE_ATTR(screen_state, 0644,
@@ -2077,7 +2079,7 @@ static int screen_state_for_thermal_callback(struct notifier_block *nb,
 		unsigned long val, void *data)
 {
 	struct mi_drm_notifier *evdata = data;
-	unsigned int blank;
+	int blank;
 
 	if (val != MI_DRM_EVENT_BLANK || !evdata || !evdata->data)
 		return 0;
@@ -2085,19 +2087,18 @@ static int screen_state_for_thermal_callback(struct notifier_block *nb,
 	blank = *(int *)(evdata->data);
 	switch (blank) {
 	case MI_DRM_BLANK_UNBLANK:
-		sm.screen_state = 1;
-		break;
 	case MI_DRM_BLANK_LP1:
 	case MI_DRM_BLANK_LP2:
 	case MI_DRM_BLANK_POWERDOWN:
-		sm.screen_state = 0;
 		break;
 	default:
-		break;
+		return NOTIFY_DONE;
 	}
 
-	pr_warn("%s: %s, sm.screen_state = %d\n", __func__, get_screen_state_name(blank),
-			sm.screen_state);
+	if (xchg(&sm.blank, blank) == blank)
+		return NOTIFY_OK;
+
+	pr_debug("%s: %s\n", __func__, get_screen_state_name(blank));
 	sysfs_notify(&thermal_message_dev.kobj, NULL, "screen_state");
 
 	return NOTIFY_OK;
