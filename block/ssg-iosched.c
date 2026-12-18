@@ -701,14 +701,6 @@ static ssize_t ssg_var_show(int var, char *page)
 	return sprintf(page, "%d\n", var);
 }
 
-static void ssg_var_store(int *var, const char *page)
-{
-	long val;
-
-	if (!kstrtol(page, 10, &val))
-		*var = val;
-}
-
 #define SHOW_FUNCTION(__FUNC, __VAR, __CONV)				\
 static ssize_t __FUNC(struct elevator_queue *e, char *page)		\
 {									\
@@ -733,7 +725,10 @@ static ssize_t __FUNC(struct elevator_queue *e, const char *page, size_t count)	
 {									\
 	struct ssg_data *ssg = e->elevator_data;			\
 	int __data;							\
-	ssg_var_store(&__data, (page));					\
+	int ret = kstrtoint(page, 10, &__data);				\
+									\
+	if (ret)							\
+		return ret;						\
 	if (__data < (MIN))						\
 		__data = (MIN);						\
 	else if (__data > (MAX))					\
