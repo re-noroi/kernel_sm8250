@@ -84,7 +84,11 @@ config MQ_IOSCHED_SSG
 	bool "Samsung Generic I/O scheduler"
 	help
 	  Schedule single-hardware-queue blk-mq requests using deadlines
-	  and limit asynchronous writes under contention.
+	  and limit asynchronous writes under contention. SSG keeps separate
+	  read, write and boosted request lists. It does not support zoned
+	  devices or queues with multiple hardware contexts.
+
+	  If unsure, say N.
 
 config MQ_IOSCHED_SSG_CGROUP
 	bool "SSG I/O priority classes"
@@ -92,6 +96,10 @@ config MQ_IOSCHED_SSG_CGROUP
 	help
 	  Limit background scheduler tag allocation and prioritize top-app
 	  requests according to the blkio and CPU cgroups of the issuer.
+	  Non-root blkio groups take precedence over CPU profiles. Limits
+	  apply to request allocation, not to a fixed bandwidth in bytes.
+
+	  If unsure, say N.
 
 config IOSCHED_BFQ
 	tristate "BFQ I/O scheduler"

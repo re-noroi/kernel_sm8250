@@ -33,7 +33,7 @@
 static const int read_expire = HZ / 20;		/* max time before a read is submitted. */
 static const int write_expire = HZ;		/* ditto for writes, these limits are SOFT! */
 static const int max_write_starvation = 2;	/* max times reads can starve a write */
-static const int max_normal_starvation = 2;	/* max times boosts can starve normal reads or writes */
+static const int max_normal_starvation = 2;	/* boosts before normal I/O */
 static const int congestion_threshold = 90;	/* percentage of congestion threshold */
 static const int max_tgroup_io_ratio = 50;	/* maximum service ratio for each thread group */
 static const int max_async_write_ratio = 25;	/* maximum service ratio for async write */
@@ -729,7 +729,7 @@ static bool ssg_has_work(struct blk_mq_hw_ctx *hctx)
  */
 static ssize_t ssg_var_show(int var, char *page)
 {
-	return sprintf(page, "%d\n", var);
+	return sysfs_emit(page, "%d\n", var);
 }
 
 #define SHOW_FUNCTION(__FUNC, __VAR, __CONV)				\
