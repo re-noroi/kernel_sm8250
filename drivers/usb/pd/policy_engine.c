@@ -4934,6 +4934,11 @@ static ssize_t usbpd_verifed_store(struct device *dev,
 	pd->verifed = val;
 	pd->verify_done = true;
 
+	/* A reset can revoke verification before a new contract exists. */
+	if (!val && (!pd->in_explicit_contract ||
+		     pd->current_state != PE_SNK_READY))
+		return size;
+
 	if (pd->pps_insert || pd->verifed) {
 		ret = pd_send_msg(pd, MSG_GET_SOURCE_CAP, NULL, 0, SOP_MSG);
 		if (ret) {
@@ -5642,21 +5647,19 @@ static void usbpd_fixed_pdo_workfunc(struct work_struct *w)
 	if (val.intval != POWER_SUPPLY_PD_ACTIVE)
 		return;
 
-	/* use xiaomi pps control state machine */
-	/*if (pd->non_qcom_pps_ctr && pd->spec_rev == USBPD_REV_30) {
-		usbpd_info(&pd->dev,
-			"PPS is controlled by ourself, return not support\n");
-		goto out;
-	}*/
+	/* Recheck the fallback after waiting for any in-flight selection. */
+	mutex_lock(&pd->swap_lock);
+	if (pd->current_pr != PR_SINK || pd->current_state != PE_SNK_READY ||
+	    !pd->in_explicit_contract || !is_sink_tx_ok(pd) ||
+	    pd->verify_process || pd->verifed || pd->pps_found ||
+	    pd->fix_pdo_5v ||
+	    PD_SRC_PDO_TYPE(pd->received_pdos[1]) != PD_SRC_PDO_TYPE_FIXED ||
+	    PD_SRC_PDO_FIXED_VOLTAGE(pd->received_pdos[1]) != 9000 / 50)
+		goto unlock;
 
-	/* Only allowed if we are already in explicit sink contract */
-	if (pd->current_state != PE_SNK_READY) {
-		usbpd_err(&pd->dev, "Cannot select new PDO yet\n");
-		goto out;
-	}
-
-	usbpd_info(&pd->dev, "fixed pdo force to select to 9V\n");
-	pd_select_pdo(pd, 2, 0, 0);
+	ret = pd_select_pdo(pd, 2, 0, 0);
+	if (ret)
+		goto unlock;
 
 	reinit_completion(&pd->is_ready);
 	pd->send_request = true;
@@ -5676,6 +5679,8 @@ static void usbpd_fixed_pdo_workfunc(struct work_struct *w)
 	}
 out:
 	pd->send_request = false;
+unlock:
+	mutex_unlock(&pd->swap_lock);
 }
 
 static void usbpd_pdo_workfunc(struct work_struct *w)
@@ -6074,6 +6079,7 @@ void usbpd_destroy(struct usbpd *pd)
 
 	list_del(&pd->instance);
 	power_supply_unreg_notifier(&pd->psy_nb);
+	cancel_delayed_work_sync(&pd->fixed_pdo_work);
 	cancel_delayed_work_sync(&pd->src_check_work);
 	power_supply_put(pd->usb_psy);
 	if (pd->bat_psy)
