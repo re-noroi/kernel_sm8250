@@ -63,6 +63,7 @@ struct step_chg_info {
 	bool			use_bq_gauge;
 	bool			taper_fcc;
 	bool			six_pin_battery;
+	bool			ffc_temp_blocked;
 	int			jeita_fcc_index;
 	int			jeita_fv_index;
 	int			jeita_cold_fcc_index;
@@ -725,10 +726,12 @@ update_time:
 	return 0;
 }
 
-static int handle_fast_charge(struct step_chg_info *chip, int temp)
+static int handle_fast_charge(struct step_chg_info *chip, int temp,
+			      bool usb_present)
 {
 	union power_supply_propval pval = {0, };
-	static bool fast_mode_dis;
+	int hysteresis = chip->jeita_fv_config->param.hysteresis;
+	bool enable;
 	int rc, dc_present = 0, is_cp_en = 0;
 	int pd_authen;
 
@@ -756,34 +759,47 @@ static int handle_fast_charge(struct step_chg_info *chip, int temp)
 	}
 	pd_authen = pval.intval;
 
-	if (pd_authen || (dc_present && is_cp_en)) {
-		if ((temp >= chip->jeita_warm_th || temp <= chip->jeita_cool_th) && !fast_mode_dis) {
-			pr_err("temp:%d disable fastcharge mode\n", temp);
-			pval.intval = false;
-			rc = power_supply_set_property(chip->usb_psy,
-					POWER_SUPPLY_PROP_FASTCHARGE_MODE, &pval);
-			if (rc < 0) {
-				pr_err("Set fastcharge mode failed, rc=%d\n", rc);
-				return rc;
-			}
-			fast_mode_dis = true;
-		} else if ((temp < chip->jeita_warm_th - chip->jeita_fv_config->param.hysteresis) &&
-				(temp > chip->jeita_cool_th + chip->jeita_fv_config->param.hysteresis) && fast_mode_dis) {
-			pr_err("temp:%d enable fastcharge mode\n", temp);
-			pval.intval = true;
-			rc = power_supply_set_property(chip->usb_psy,
-					POWER_SUPPLY_PROP_FASTCHARGE_MODE, &pval);
-			if (rc < 0) {
-				pr_err("Set fastcharge mode failed, rc=%d\n", rc);
-				return rc;
-			}
-			fast_mode_dis = false;
-		}
-	} else {
-		fast_mode_dis = false;
+	/* A PD reset can drop authentication without removing the cable. */
+	if (!usb_present && !dc_present)
+		chip->ffc_temp_blocked = false;
+	if (!(usb_present && pd_authen) && !(dc_present && is_cp_en))
+		return 0;
+
+	if (temp >= chip->jeita_warm_th || temp <= chip->jeita_cool_th)
+		chip->ffc_temp_blocked = true;
+	if (!chip->ffc_temp_blocked)
+		return 0;
+
+	enable = temp < chip->jeita_warm_th - hysteresis &&
+		 temp > chip->jeita_cool_th + hysteresis;
+
+	/* Authentication can change the mode independently of JEITA. */
+	rc = power_supply_get_property(chip->usb_psy,
+			POWER_SUPPLY_PROP_FASTCHARGE_MODE, &pval);
+	if (!rc && pval.intval == enable) {
+		chip->ffc_temp_blocked = !enable;
+		return 0;
+	}
+	if (enable) {
+		if (rc < 0 || pval.intval < 0)
+			return rc < 0 ? rc : pval.intval;
+		/* SMB5 refuses FFC at high SOC. Avoid repeated writes. */
+		rc = power_supply_get_property(chip->bms_psy,
+				POWER_SUPPLY_PROP_CAPACITY, &pval);
+		if (rc < 0 || pval.intval < 0 || pval.intval >= 95)
+			return rc;
+#ifdef CONFIG_BATT_VERIFY_BY_DS28E16
+		rc = power_supply_get_property(chip->bms_psy,
+				POWER_SUPPLY_PROP_AUTHENTIC, &pval);
+		if (rc < 0 || !pval.intval)
+			return rc;
+#endif
 	}
 
-	return rc;
+	pval.intval = enable;
+	/* Confirm recovery on the next sample, not just setter success. */
+	return power_supply_set_property(chip->usb_psy,
+			POWER_SUPPLY_PROP_FASTCHARGE_MODE, &pval);
 }
 
 
@@ -826,7 +842,7 @@ static int handle_jeita(struct step_chg_info *chip)
 		pr_err("Get battery present status failed, rc=%d\n", rc);
 		return rc;
 	}
-	if (pval.intval && pval.intval != usb_present)
+	if (!!pval.intval != usb_present)
 		update_now = true;
 	usb_present = pval.intval;
 
@@ -960,7 +976,9 @@ static int handle_jeita(struct step_chg_info *chip)
 	if (!chip->usb_icl_votable)
 		goto set_jeita_fv;
 
-	handle_fast_charge(chip, temp);
+	rc = handle_fast_charge(chip, temp, usb_present);
+	if (rc < 0)
+		pr_err_ratelimited("Cannot update fast charge: %d\n", rc);
 
 	/*
 	 * If JEITA float voltage is same as max-vfloat of battery then
@@ -1046,6 +1064,7 @@ static int handle_battery_insertion(struct step_chg_info *chip)
 		pr_debug("battery %s detected\n",
 				chip->batt_missing ? "removal" : "insertion");
 		if (chip->batt_missing) {
+			chip->ffc_temp_blocked = false;
 			chip->step_chg_cfg_valid = false;
 			chip->sw_jeita_cfg_valid = false;
 			chip->get_config_retry_count = 0;
