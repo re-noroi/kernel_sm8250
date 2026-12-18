@@ -2792,6 +2792,12 @@ static int nr_pcp_alloc(struct per_cpu_pages *pcp, struct zone *zone)
 	if (unlikely(high < base_batch))
 		return 1;
 
+	/* Don't carry a burst-sized refill into a depleted zone. */
+	if (unlikely(test_bit(ZONE_BELOW_HIGH, &zone->flags))) {
+		pcp->alloc_factor = 0;
+		return base_batch;
+	}
+
 	/*
 	 * Double the number of pages allocated each time there is subsequent
 	 * allocation of order-0 pages without any freeing.
@@ -2802,7 +2808,7 @@ static int nr_pcp_alloc(struct per_cpu_pages *pcp, struct zone *zone)
 	 * If we had larger pcp->high, we could avoid to allocate from
 	 * zone.
 	 */
-	if (high_min != high_max && !test_bit(ZONE_BELOW_HIGH, &zone->flags))
+	if (high_min != high_max)
 		high = pcp->high = min(high + batch, high_max);
 
 	max_nr_alloc = max(high - pcp->count - base_batch, base_batch);
