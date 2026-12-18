@@ -19,6 +19,7 @@
 #include <linux/compiler.h>
 #include <linux/rbtree.h>
 #include <linux/sbitmap.h>
+#include <linux/hash.h>
 
 #include "blk.h"
 #include "blk-mq.h"
@@ -50,8 +51,10 @@ static void init_ssg_rq_info(struct ssg_data *ssg, unsigned int nr_requests)
 	if (ZERO_OR_NULL_PTR(rq_info))
 		return;
 
-	for (i = 0; i < nr_requests; i++)
+	for (i = 0; i < nr_requests; i++) {
+		rq_info[i].tgid = -1;
 		rq_info[i].rq_type = RQ_TYPE_UNKNOWN;
+	}
 
 	ssg->rq_info = rq_info;
 	ssg->nr_rq_info = nr_requests;
@@ -419,25 +422,52 @@ static unsigned int ssg_async_write_shallow_depth(unsigned int op,
 	return ssg->async_write_shallow_depth;
 }
 
+/*
+ * The low word counts live tags. The high word identifies their sole
+ * owner, or U32_MAX once two groups share a bucket. A drained bucket
+ * can be claimed by the next issuer without a separate reset.
+ */
+static atomic64_t *ssg_tgroup_bucket(struct ssg_data *ssg, pid_t tgid)
+{
+	return &ssg->tgroups[hash_32(tgid, SSG_TGROUP_BITS)];
+}
+
+static void ssg_charge_tgroup(struct ssg_data *ssg, struct ssg_request_info *rqi)
+{
+	pid_t tgid = task_tgid_nr(current);
+	atomic64_t *bucket = ssg_tgroup_bucket(ssg, tgid);
+	s64 old = atomic64_read(bucket);
+	u32 owner, count;
+
+	WRITE_ONCE(rqi->tgid, tgid);
+	do {
+		count = lower_32_bits(old);
+		owner = !count || upper_32_bits(old) == tgid ? tgid : U32_MAX;
+	} while (!atomic64_try_cmpxchg_release(bucket, &old,
+				((u64)owner << 32) | (count + 1)));
+}
+
 static unsigned int ssg_tgroup_shallow_depth(struct blk_mq_alloc_data *data)
 {
 	struct ssg_data *ssg = data->q->elevator->elevator_data;
-	pid_t tgid = task_tgid_nr(current->group_leader);
-	int nr_requests = data->q->nr_requests;
-	int tgroup_rqs = 0;
-	int i;
+	pid_t tgid = task_tgid_nr(current);
+	u64 bucket = atomic64_read_acquire(ssg_tgroup_bucket(ssg, tgid));
+	unsigned int i, count = 0;
 
-	if (unlikely(!ssg->rq_info))
+	if (lower_32_bits(bucket) < ssg->max_tgroup_rqs)
+		return 0;
+	if (upper_32_bits(bucket) == tgid)
+		return ssg->tgroup_shallow_depth;
+	if (upper_32_bits(bucket) != U32_MAX)
 		return 0;
 
-	for (i = 0; i < nr_requests; i++)
-		if (tgid == ssg->rq_info[i].tgid)
-			tgroup_rqs++;
-
-	if (tgroup_rqs < ssg->max_tgroup_rqs)
-		return 0;
-
-	return ssg->tgroup_shallow_depth;
+	/* Only a saturated, mixed bucket needs an exact tag count. */
+	for (i = 0; i < ssg->nr_rq_info; i++) {
+		if (READ_ONCE(ssg->rq_info[i].tgid) == tgid &&
+		    ++count >= ssg->max_tgroup_rqs)
+			return ssg->tgroup_shallow_depth;
+	}
+	return 0;
 }
 
 static void ssg_limit_depth(unsigned int op, struct blk_mq_alloc_data *data)
@@ -653,7 +683,7 @@ static void ssg_prepare_request(struct request *rq, struct bio *bio)
 
 	rqi = ssg_rq_info(ssg, rq);
 	if (likely(rqi)) {
-		rqi->tgid = task_tgid_nr(current->group_leader);
+		ssg_charge_tgroup(ssg, rqi);
 		/* Cached requests can be reused with different command flags. */
 		rqi->async_write = ssg_op_is_async_write(rq->cmd_flags);
 		if (rqi->async_write)
@@ -675,7 +705,8 @@ static void ssg_finish_request(struct request *rq)
 
 	rqi = ssg_rq_info(ssg, rq);
 	if (likely(rqi)) {
-		rqi->tgid = 0;
+		atomic64_dec(ssg_tgroup_bucket(ssg, rqi->tgid));
+		WRITE_ONCE(rqi->tgid, -1);
 		rqi->rq_type = RQ_TYPE_UNKNOWN;
 		if (rqi->async_write)
 			atomic_dec(&ssg->async_write_rqs);

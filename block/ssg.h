@@ -41,6 +41,8 @@ struct ssg_request_info {
 	struct blkcg_gq *blkg;
 };
 
+#define SSG_TGROUP_BITS	6
+
 struct ssg_data {
 	struct request_queue *queue;
 
@@ -72,6 +74,7 @@ struct ssg_data {
 	struct ssg_class_data classes[SSG_CLASS_NR];
 	enum ssg_io_class merge_class;
 #endif
+	atomic64_t tgroups[1 << SSG_TGROUP_BITS];
 	atomic_t allocated_rqs;
 	atomic_t async_write_rqs;
 	int congestion_threshold_rqs;
