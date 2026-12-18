@@ -499,7 +499,8 @@ struct usbpd {
 	bool			verifed;
 	int			uvdm_state;
 	bool                    pps_weak_limit;
-	bool			force_update;
+	u32			sink_contract_id;
+	u32			last_contract_id;
 	int                     last_pdo;
 	int                     last_uv;
 	int                     last_ua;
@@ -3088,6 +3089,8 @@ static void handle_state_snk_transition_sink(struct usbpd *pd,
 				POWER_SUPPLY_PROP_PD_VOLTAGE_MIN :
 				POWER_SUPPLY_PROP_PD_VOLTAGE_MAX, &val);
 		pd->current_voltage = pd->requested_voltage;
+		/* REJECT and WAIT also enter READY, but never reach PS_RDY. */
+		WRITE_ONCE(pd->sink_contract_id, pd->sink_contract_id + 1);
 
 		/* resume charging */
 		val.intval = pd->requested_current * 1000; /* mA->uA */
@@ -3753,10 +3756,7 @@ static void handle_disconnect(struct usbpd *pd)
 	pd->verify_process = 0;
 	pd->verify_done = false;
 	pd->pps_weak_limit = false;
-	pd->last_pdo = 0;
-	pd->last_uv = 0;
-	pd->last_ua = 0;
-	pd->force_update = false;
+	cancel_delayed_work(&pd->src_check_work);
 	pd->peer_usb_comm = pd->peer_pr_swap = pd->peer_dr_swap = false;
 	memset(&pd->received_pdos, 0, sizeof(pd->received_pdos));
 	rx_msg_cleanup(pd);
@@ -5434,45 +5434,35 @@ out:
 }
 EXPORT_SYMBOL(usbpd_fetch_pdo);
 
-int usbpd_select_pdo(struct usbpd *pd, int pdo, int uv, int ua)
+/* Caller holds swap_lock across selection, completion and cache update. */
+static int select_pdo_locked(struct usbpd *pd, int pdo, int uv, int ua,
+			     bool refresh)
 {
-	int ret = 0;
-
-	mutex_lock(&pd->swap_lock);
+	u32 contract = READ_ONCE(pd->sink_contract_id);
+	u32 rdo;
+	int ret;
 
 	if (pd->verify_process)
-		goto out;
-
-	if (pd->current_pr != PR_SINK) {
-		ret = -ENOTSUPP;
-		goto out;
-	}
+		return -EBUSY;
+	if (pd->current_pr != PR_SINK)
+		return -EOPNOTSUPP;
 
 	/* Only allowed if we are already in explicit sink contract */
-	if (pd->current_state != PE_SNK_READY || !is_sink_tx_ok(pd)) {
-		usbpd_err(&pd->dev, "select_pdo: Cannot select new PDO yet\n");
-		ret = -EBUSY;
-		goto out;
-	}
+	if (pd->current_state != PE_SNK_READY || !pd->in_explicit_contract ||
+	    !is_sink_tx_ok(pd))
+		return -EBUSY;
+	if (pdo < 1 || pdo > 7 || !pd->received_pdos[pdo - 1])
+		return -EINVAL;
 
-	if (pdo < 1 || pdo > 7) {
-		usbpd_err(&pd->dev, "select_pdo: invalid PDO:%d\n", pdo);
-		ret = -EINVAL;
-		goto out;
-	}
-
-	if (pdo == pd->last_pdo && uv == pd->last_uv
-			&& ua == pd->last_ua && !pd->force_update) {
-		goto out;
-	} else {
-		pd->force_update = false;
-		cancel_delayed_work(&pd->src_check_work);
-		schedule_delayed_work(&pd->src_check_work, 5 * HZ);
-	}
+	if (!refresh && contract == pd->last_contract_id &&
+	    delayed_work_pending(&pd->src_check_work) &&
+	    pdo == pd->last_pdo && uv == pd->last_uv && ua == pd->last_ua)
+		return 0;
 
 	ret = pd_select_pdo_for_bq(pd, pdo, uv, ua);
 	if (ret)
-		goto out;
+		return ret;
+	rdo = pd->rdo;
 
 	reinit_completion(&pd->is_ready);
 	pd->send_request = true;
@@ -5486,24 +5476,31 @@ int usbpd_select_pdo(struct usbpd *pd, int pdo, int uv, int ua)
 		goto out;
 	}
 
-	/* determine if request was accepted/rejected */
-	if (pd->selected_pdo != pd->requested_pdo ||
-			pd->current_voltage != pd->requested_voltage) {
-		usbpd_err(&pd->dev, "select_pdo: request rejected\n");
-		ret = -EINVAL;
+	/* A current-only change can be rejected at the same PDO and voltage. */
+	if (READ_ONCE(pd->sink_contract_id) != contract + 1 ||
+	    pd->current_pr != PR_SINK || !pd->in_explicit_contract ||
+	    pd->selected_pdo != pdo || pd->rdo != rdo ||
+	    pd->current_voltage != pd->requested_voltage) {
+		ret = -ECONNREFUSED;
+		goto out;
 	}
 
-	//if (pd->request_reject == 1) {
-	//	usbpd_err(&pd->dev, "set request rejected as 0\n");
-	//	pd->request_reject = 0;
-	//	ret = -EINVAL;
-	//}
-
-out:
-	pd->send_request = false;
+	pd->last_contract_id = contract + 1;
 	pd->last_pdo = pdo;
 	pd->last_uv = uv;
 	pd->last_ua = ua;
+	mod_delayed_work(system_wq, &pd->src_check_work, 5 * HZ);
+out:
+	pd->send_request = false;
+	return ret;
+}
+
+int usbpd_select_pdo(struct usbpd *pd, int pdo, int uv, int ua)
+{
+	int ret;
+
+	mutex_lock(&pd->swap_lock);
+	ret = select_pdo_locked(pd, pdo, uv, ua, false);
 	mutex_unlock(&pd->swap_lock);
 	return ret;
 }
@@ -5521,8 +5518,19 @@ static void source_check_workfunc(struct work_struct *w)
 {
 	struct usbpd *pd = container_of(w, struct usbpd, src_check_work.work);
 
-	pd->force_update = true;
-	usbpd_select_pdo(pd, pd->last_pdo, pd->last_uv, pd->last_ua);
+	mutex_lock(&pd->swap_lock);
+	/* A new selection may have rearmed us while we waited for the lock. */
+	if (!delayed_work_pending(&pd->src_check_work) && pd->last_pdo &&
+	    pd->last_contract_id == READ_ONCE(pd->sink_contract_id)) {
+		int ret = select_pdo_locked(pd, pd->last_pdo, pd->last_uv,
+					    pd->last_ua, true);
+
+		if ((ret == -EBUSY || ret == -ECONNREFUSED) &&
+		    pd->current_pr == PR_SINK && pd->in_explicit_contract &&
+		    pd->last_contract_id == READ_ONCE(pd->sink_contract_id))
+			schedule_delayed_work(&pd->src_check_work, HZ);
+	}
+	mutex_unlock(&pd->swap_lock);
 }
 
 #define PPS_DANGEROUS_LOOP_TIME		200
@@ -6066,6 +6074,7 @@ void usbpd_destroy(struct usbpd *pd)
 
 	list_del(&pd->instance);
 	power_supply_unreg_notifier(&pd->psy_nb);
+	cancel_delayed_work_sync(&pd->src_check_work);
 	power_supply_put(pd->usb_psy);
 	if (pd->bat_psy)
 		power_supply_put(pd->bat_psy);
