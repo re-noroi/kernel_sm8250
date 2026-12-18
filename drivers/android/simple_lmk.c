@@ -63,6 +63,14 @@ struct reclaim_stats {
 	unsigned long completed;
 	unsigned long timed_out;
 	unsigned long empty;
+	unsigned long single;
+	unsigned long single_timeouts;
+	unsigned long timeout_pending_mms;
+	unsigned long timeout_unreaped_mms;
+	s64 last_first_reap_ms;
+	s64 max_first_reap_ms;
+	s64 last_mm_release_ms;
+	s64 max_mm_release_ms;
 	unsigned long victims;
 	unsigned long adj_negative;
 	unsigned long adj_0;
@@ -76,10 +84,19 @@ struct reclaim_stats {
 	s64 max_ms;
 };
 
-static struct reclaim_stats reclaim_stats;
+static struct reclaim_stats reclaim_stats = {
+	.last_first_reap_ms = -1,
+	.last_mm_release_ms = -1,
+};
+
+/* Protected by mm_free_lock. A reap can outlive its batch's wait. */
+static unsigned long batch_id;
+static ktime_t batch_start;
+static s64 first_reap_ms, mm_release_ms;
+static unsigned long reap_successes, late_reaps;
 static atomic_long_t pressure_events = ATOMIC_LONG_INIT(0);
 static unsigned long last_pressure;
-static atomic_long_t reap_successes = ATOMIC_LONG_INIT(0);
+
 static atomic_long_t reap_incomplete = ATOMIC_LONG_INIT(0);
 static atomic_long_t reap_lock_retries = ATOMIC_LONG_INIT(0);
 
@@ -87,12 +104,13 @@ static atomic_long_t reap_lock_retries = ATOMIC_LONG_INIT(0);
 static int simple_lmk_show(struct seq_file *m, void *v)
 {
 	struct reclaim_stats stats;
-	unsigned long success, incomplete, busy;
+	unsigned long success, late, incomplete, busy;
 
 	read_lock(&mm_free_lock);
 	stats = reclaim_stats;
+	success = reap_successes;
+	late = late_reaps;
 	read_unlock(&mm_free_lock);
-	success = atomic_long_read(&reap_successes);
 	incomplete = atomic_long_read(&reap_incomplete);
 	busy = atomic_long_read(&reap_lock_retries);
 
@@ -125,6 +143,20 @@ static int simple_lmk_show(struct seq_file *m, void *v)
 	seq_printf(m, "reap_incomplete %lu\n", incomplete);
 	seq_printf(m, "last_batch_duration_ms %lld\n", stats.last_ms);
 	seq_printf(m, "max_batch_duration_ms %lld\n", stats.max_ms);
+	seq_printf(m, "single_victim_batches %lu\n", stats.single);
+	seq_printf(m, "single_victim_timeouts %lu\n", stats.single_timeouts);
+	seq_printf(m, "multi_victim_batches %lu\n",
+		   stats.completed + stats.timed_out - stats.single);
+	seq_printf(m, "multi_victim_timeouts %lu\n",
+		   stats.timed_out - stats.single_timeouts);
+	seq_printf(m, "timeout_pending_mms %lu\n", stats.timeout_pending_mms);
+	seq_printf(m, "timeout_unreaped_mms %lu\n", stats.timeout_unreaped_mms);
+	seq_printf(m, "reaped_before_timeout %lu\n", success - late);
+	seq_printf(m, "reaped_after_timeout %lu\n", late);
+	seq_printf(m, "last_first_reap_ms %lld\n", stats.last_first_reap_ms);
+	seq_printf(m, "max_first_reap_ms %lld\n", stats.max_first_reap_ms);
+	seq_printf(m, "last_mm_release_ms %lld\n", stats.last_mm_release_ms);
+	seq_printf(m, "max_mm_release_ms %lld\n", stats.max_mm_release_ms);
 	return 0;
 }
 #endif
@@ -473,6 +505,10 @@ static void scan_and_kill(void)
 	 */
 	write_lock(&mm_free_lock);
 	nr_victims = nr_to_kill;
+	batch_id++;
+	batch_start = ktime_get();
+	first_reap_ms = -1;
+	mm_release_ms = -1;
 	reclaim_active = true;
 	write_unlock(&mm_free_lock);
 
@@ -556,24 +592,42 @@ static void scan_and_kill(void)
 
 	/* Wait until all the victims die or until the timeout is reached */
 	completed = wait_for_completion_timeout(&reclaim_done, RECLAIM_EXPIRES);
-	/* Exclude the post-completion sleep from reclaim latency. */
+	/* Snapshot pending address spaces before dropping the batch. */
+	write_lock(&mm_free_lock);
 	stats.last_ms = ktime_ms_delta(ktime_get(), start);
 	stats.max_ms = max(stats.max_ms, stats.last_ms);
+	stats.last_first_reap_ms = first_reap_ms;
+	stats.max_first_reap_ms = max(stats.max_first_reap_ms, first_reap_ms);
+	stats.last_mm_release_ms = mm_release_ms;
+	stats.max_mm_release_ms = max(stats.max_mm_release_ms, mm_release_ms);
+	if (nr_to_kill == 1)
+		stats.single++;
 	if (!completed) {
 		stats.timed_out++;
-		pr_info("Timeout hit waiting for victims to die, proceeding\n");
+		if (nr_to_kill == 1)
+			stats.single_timeouts++;
+		for (i = 0; i < nr_victims; i++) {
+			struct mm_struct *mm = victims[i].mm;
+
+			if (!mm || victims[i].shared_peer)
+				continue;
+			stats.timeout_pending_mms++;
+			if (!test_bit(MMF_OOM_SKIP, &mm->flags))
+				stats.timeout_unreaped_mms++;
+		}
 	} else {
 		stats.completed++;
-		msleep(28);
 	}
-
-	/* Clean up for future reclaims but let the reaper thread keep going */
-	write_lock(&mm_free_lock);
 	reclaim_stats = stats;
 	reinit_completion(&reclaim_done);
 	reclaim_active = false;
 	nr_killed = (atomic_t)ATOMIC_INIT(0);
 	write_unlock(&mm_free_lock);
+
+	if (!completed)
+		pr_info("Timeout hit waiting for victims to die, proceeding\n");
+	else
+		msleep(28);
 }
 
 static int simple_lmk_reclaim_thread(void *data)
@@ -591,7 +645,7 @@ static int simple_lmk_reclaim_thread(void *data)
 	return 0;
 }
 
-static struct mm_struct *next_reap_victim(void)
+static struct mm_struct *next_reap_victim(unsigned long *id)
 {
 	struct mm_struct *mm = NULL;
 	bool should_retry = false;
@@ -603,6 +657,7 @@ static struct mm_struct *next_reap_victim(void)
 		write_unlock(&mm_free_lock);
 		return NULL;
 	}
+	*id = batch_id;
 
 	for (i = 0; i < nr_victims; i++, mm = NULL) {
 		/* Check if this victim is alive and hasn't been reaped yet */
@@ -650,9 +705,10 @@ static struct mm_struct *next_reap_victim(void)
 static void reap_victims(void)
 {
 	struct mm_struct *mm;
+	unsigned long id;
 	bool reaped;
 
-	while ((mm = next_reap_victim())) {
+	while ((mm = next_reap_victim(&id))) {
 		if (IS_ERR(mm)) {
 			atomic_long_inc(&reap_lock_retries);
 			/* Wait one jiffy before trying to reap again */
@@ -666,8 +722,17 @@ static void reap_victims(void)
 		 */
 		reaped = __oom_reap_task_mm(mm);
 		if (reaped) {
+			/* Publish before exit_mmap() can finish under us. */
+			write_lock(&mm_free_lock);
 			clear_bit(MMF_OOM_VICTIM, &mm->flags);
 			set_bit(MMF_OOM_SKIP, &mm->flags);
+			reap_successes++;
+			if (!reclaim_active || id != batch_id)
+				late_reaps++;
+			else if (first_reap_ms < 0)
+				first_reap_ms = ktime_ms_delta(ktime_get(),
+							       batch_start);
+			write_unlock(&mm_free_lock);
 		}
 		up_read(&mm->mmap_sem);
 
@@ -675,8 +740,6 @@ static void reap_victims(void)
 		if (!reaped) {
 			atomic_long_inc(&reap_incomplete);
 			schedule_timeout_uninterruptible(1);
-		} else {
-			atomic_long_inc(&reap_successes);
 		}
 	}
 }
@@ -719,8 +782,11 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 			 */
 			victims[i].mm = NULL;
 			if (reclaim_active &&
-			    atomic_inc_return_relaxed(&nr_killed) == nr_victims)
+			    atomic_inc_return_relaxed(&nr_killed) == nr_victims) {
+				mm_release_ms = ktime_ms_delta(ktime_get(),
+							       batch_start);
 				complete(&reclaim_done);
+			}
 		}
 	}
 	write_unlock(&mm_free_lock);
