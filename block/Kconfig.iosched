@@ -86,6 +86,13 @@ config MQ_IOSCHED_SSG
 	  Schedule single-hardware-queue blk-mq requests using deadlines
 	  and limit asynchronous writes under contention.
 
+config MQ_IOSCHED_SSG_CGROUP
+	bool "SSG I/O priority classes"
+	depends on MQ_IOSCHED_SSG && BLK_CGROUP
+	help
+	  Limit background scheduler tag allocation and prioritize top-app
+	  requests according to the blkio and CPU cgroups of the issuer.
+
 config IOSCHED_BFQ
 	tristate "BFQ I/O scheduler"
 	default n

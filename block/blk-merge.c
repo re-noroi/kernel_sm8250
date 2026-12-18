@@ -696,6 +696,11 @@ static struct request *attempt_merge(struct request_queue *q,
 	if (req_op(req) != req_op(next))
 		return NULL;
 
+	if (q->elevator && q->elevator->uses_mq &&
+	    q->elevator->type->ops.mq.allow_request_merge &&
+	    !q->elevator->type->ops.mq.allow_request_merge(req, next))
+		return NULL;
+
 	/*
 	 * not contiguous
 	 */
