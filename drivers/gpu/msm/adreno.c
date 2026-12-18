@@ -2745,7 +2745,9 @@ int adreno_set_constraint(struct kgsl_device *device,
 		return -EINVAL;
 	}
 
-	kgsl_pwrctrl_clear_constraint(device, context->id);
+	if (constraint->type == KGSL_CONSTRAINT_PWRLEVEL ||
+	    constraint->type == KGSL_CONSTRAINT_NONE)
+		kgsl_pwrctrl_clear_constraint(device, context->id);
 	mutex_unlock(&device->mutex);
 	return 0;
 }
