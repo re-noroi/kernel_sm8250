@@ -17,7 +17,7 @@ qcom,4599811_xiaomi_j3ssun_5000mah_averaged_masterslave_may28th2020 {
 				481 580  4100000>;
 	qcom,jeita-too-hot = <580>;
 	qcom,jeita-too-cold = <0>;
-	qcom,jeita-warm-th= <480>;
+	qcom,jeita-warm-th = <430>;
 	qcom,jeita-cool-th= <150>;
 	qcom,use-bq-pump;
 	mi,six-pin-battery;
