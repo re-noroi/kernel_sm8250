@@ -5,10 +5,7 @@
 #include <linux/blk-cgroup.h>
 
 enum ssg_request_type {
-	/*
-	   use READ, WRITE definition in include/linux/kernel.h
-	   READ = 0, WRITE = 1,
-	 */
+	/* READ and WRITE occupy the first two FIFO indices. */
 	BOOST = 2,
 
 	SSG_RQ_TYPES,
