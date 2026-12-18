@@ -105,7 +105,7 @@ TRACE_EVENT(adreno_cmdbatch_retired,
 		__entry->rb_id = rb->id;
 		__entry->rptr = rptr;
 		__entry->wptr = rb->wptr;
-		__entry->q_inflight = rb->dispatch_q.inflight;
+		__entry->q_inflight = atomic_read(&rb->dispatch_q.inflight);
 	),
 	TP_printk(
 		"ctx=%u ctx_prio=%d ts=%u inflight=%d recovery=%s flags=%s start=%lld retire=%lld rb_id=%d, r/w=%x/%x, q_inflight=%d",
