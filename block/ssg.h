@@ -36,6 +36,7 @@ struct ssg_request_info {
 
 	int rq_type;
 	u8 io_class;
+	bool async_write;
 
 	struct blkcg_gq *blkg;
 };
