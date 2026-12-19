@@ -91,6 +91,13 @@ static inline int ssg_rq_type(struct ssg_data *ssg, struct request *rq)
 }
 
 #ifdef CONFIG_MQ_IOSCHED_SSG_CGROUP
+static enum ssg_io_class ssg_merge_class(struct ssg_data *ssg, struct bio *bio)
+{
+	if (ssg->merge_class == SSG_CLASS_NR)
+		ssg->merge_class = ssg_bio_class(bio);
+	return ssg->merge_class;
+}
+
 static bool ssg_allow_merge(struct request_queue *q, struct request *rq,
 			    struct bio *bio)
 {
@@ -99,9 +106,7 @@ static bool ssg_allow_merge(struct request_queue *q, struct request *rq,
 
 	if (!rqi)
 		return true;
-	if (ssg->merge_class == SSG_CLASS_NR)
-		ssg->merge_class = ssg_bio_class(bio);
-	return rqi->io_class == ssg->merge_class;
+	return rqi->io_class == ssg_merge_class(ssg, bio);
 }
 
 static bool ssg_allow_plug_merge(struct request *rq, struct bio *bio)
@@ -592,11 +597,16 @@ static int ssg_request_merge(struct request_queue *q, struct request **rq,
 	struct ssg_data *ssg = q->elevator->elevator_data;
 	sector_t sector = bio_end_sector(bio);
 	struct request *__rq;
+	int rq_type = bio_data_dir(bio);
 
 	if (!ssg->front_merges)
 		return ELEVATOR_NO_MERGE;
 
-	__rq = elv_rb_find(&ssg->sort_list[bio_data_dir(bio)], sector);
+#ifdef CONFIG_MQ_IOSCHED_SSG_CGROUP
+	if (ssg_merge_class(ssg, bio) == SSG_CLASS_TOP)
+		rq_type = BOOST;
+#endif
+	__rq = elv_rb_find(ssg_rb_root(ssg, rq_type), sector);
 	if (__rq) {
 		if (elv_bio_merge_ok(__rq, bio)) {
 			*rq = __rq;
