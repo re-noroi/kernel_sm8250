@@ -115,10 +115,12 @@ extern void ssg_blkcg_exit(void);
 extern int ssg_blkcg_activate(struct request_queue *q);
 extern void ssg_blkcg_deactivate(struct request_queue *q);
 void ssg_set_class_depth(struct ssg_data *ssg, struct blk_mq_tags *tags);
-unsigned int ssg_blkcg_shallow_depth(struct ssg_data *ssg, struct blk_mq_tags *tags);
-void ssg_blkcg_prepare_request(struct ssg_data *ssg, struct ssg_request_info *rqi);
+unsigned int ssg_blkcg_shallow_depth(struct ssg_data *ssg,
+				     struct blk_mq_tags *tags, struct bio *bio);
+void ssg_blkcg_prepare_request(struct ssg_data *ssg,
+			       struct ssg_request_info *rqi, struct bio *bio);
 void ssg_blkcg_finish_request(struct ssg_data *ssg, struct ssg_request_info *rqi);
-enum ssg_io_class ssg_bio_class(void);
+enum ssg_io_class ssg_bio_class(struct bio *bio);
 #else
 static inline int ssg_blkcg_init(void)
 {
@@ -143,13 +145,15 @@ static inline void ssg_set_class_depth(struct ssg_data *ssg, struct blk_mq_tags 
 }
 
 static inline unsigned int ssg_blkcg_shallow_depth(struct ssg_data *ssg,
-						   struct blk_mq_tags *tags)
+						   struct blk_mq_tags *tags,
+						   struct bio *bio)
 {
 	return 0;
 }
 
 static inline void ssg_blkcg_prepare_request(struct ssg_data *ssg,
-					     struct ssg_request_info *rqi)
+					     struct ssg_request_info *rqi,
+					     struct bio *bio)
 {
 }
 

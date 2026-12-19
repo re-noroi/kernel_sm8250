@@ -160,11 +160,10 @@ static struct ssg_issuer ssg_io_policy(struct cgroup_subsys_state *io)
 	return issuer;
 }
 
-/* Sample both controllers from one css_set under rcu_read_lock(). */
-static struct ssg_issuer ssg_current_issuer(void)
+/* Cloned bios can be resubmitted by a worker outside the issuing group. */
+static struct ssg_issuer ssg_bio_issuer(struct bio *bio)
 {
-	struct css_set *cset = task_css_set(current);
-	struct cgroup_subsys_state *io = cset->subsys[io_cgrp_id];
+	struct cgroup_subsys_state *io = &bio_blkcg(bio)->css;
 	struct ssg_issuer issuer = { .io_class = SSG_CLASS_ROOT };
 
 	if (io->parent)
@@ -172,7 +171,7 @@ static struct ssg_issuer ssg_current_issuer(void)
 
 	/* Root has no writable blkio policy or separate charge. */
 #ifdef CONFIG_CGROUP_SCHED
-	issuer.io_class = ssg_profile(cset->subsys[cpu_cgrp_id]);
+	issuer.io_class = ssg_profile(task_css(current, cpu_cgrp_id));
 #endif
 	return issuer;
 }
@@ -233,7 +232,8 @@ static void ssg_blkcg_pd_free(struct blkg_policy_data *pd)
 	kfree(PD_TO_SSG_BLKG(pd));
 }
 
-unsigned int ssg_blkcg_shallow_depth(struct ssg_data *ssg, struct blk_mq_tags *tags)
+unsigned int ssg_blkcg_shallow_depth(struct ssg_data *ssg,
+				     struct blk_mq_tags *tags, struct bio *bio)
 {
 	struct sbitmap *sb = &tags->bitmap_tags.sb;
 	struct ssg_class_data *class;
@@ -244,7 +244,7 @@ unsigned int ssg_blkcg_shallow_depth(struct ssg_data *ssg, struct blk_mq_tags *t
 		return 0;
 
 	rcu_read_lock();
-	issuer = ssg_current_issuer();
+	issuer = ssg_bio_issuer(bio);
 	class = &ssg->classes[issuer.io_class];
 	if (atomic_read(&class->current_rqs) >= class->max_available_rqs)
 		depth = class->shallow_depth;
@@ -263,13 +263,14 @@ unsigned int ssg_blkcg_shallow_depth(struct ssg_data *ssg, struct blk_mq_tags *t
 	return depth;
 }
 
-void ssg_blkcg_prepare_request(struct ssg_data *ssg, struct ssg_request_info *rqi)
+void ssg_blkcg_prepare_request(struct ssg_data *ssg,
+			       struct ssg_request_info *rqi, struct bio *bio)
 {
 	struct ssg_issuer issuer;
 
 	/* The task may have moved while waiting for a scheduler tag. */
 	rcu_read_lock();
-	issuer = ssg_current_issuer();
+	issuer = ssg_bio_issuer(bio);
 	rqi->io_class = issuer.io_class;
 	rqi->blkg = NULL;
 	if (issuer.blkcg) {
@@ -301,12 +302,12 @@ void ssg_blkcg_finish_request(struct ssg_data *ssg, struct ssg_request_info *rqi
 	}
 }
 
-enum ssg_io_class ssg_bio_class(void)
+enum ssg_io_class ssg_bio_class(struct bio *bio)
 {
 	enum ssg_io_class io_class;
 
 	rcu_read_lock();
-	io_class = ssg_current_issuer().io_class;
+	io_class = ssg_bio_issuer(bio).io_class;
 	rcu_read_unlock();
 
 	return io_class;

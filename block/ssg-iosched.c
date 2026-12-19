@@ -100,17 +100,17 @@ static bool ssg_allow_merge(struct request_queue *q, struct request *rq,
 	if (!rqi)
 		return true;
 	if (ssg->merge_class == SSG_CLASS_NR)
-		ssg->merge_class = ssg_bio_class();
+		ssg->merge_class = ssg_bio_class(bio);
 	return rqi->io_class == ssg->merge_class;
 }
 
-static bool ssg_allow_plug_merge(struct request *rq)
+static bool ssg_allow_plug_merge(struct request *rq, struct bio *bio)
 {
 	struct ssg_data *ssg = rq->q->elevator->elevator_data;
 	struct ssg_request_info *rqi = ssg_rq_info(ssg, rq);
 
 	/* Plug merges run outside ssg->lock, so don't use merge_class. */
-	return rqi && rqi->io_class == ssg_bio_class();
+	return rqi && rqi->io_class == ssg_bio_class(bio);
 }
 
 static bool ssg_allow_request_merge(struct request *rq, struct request *next)
@@ -488,7 +488,8 @@ static void ssg_limit_depth(unsigned int op, struct blk_mq_alloc_data *data)
 	struct ssg_data *ssg = data->q->elevator->elevator_data;
 	unsigned int shallow_depth;
 
-	shallow_depth = ssg_blkcg_shallow_depth(ssg, data->hctx->sched_tags);
+	shallow_depth = ssg_blkcg_shallow_depth(ssg, data->hctx->sched_tags,
+						data->bio);
 
 	shallow_depth = min_not_zero(shallow_depth,
 			ssg_async_write_shallow_depth(op, data));
@@ -699,7 +700,7 @@ static void ssg_prepare_request(struct request *rq, struct bio *bio)
 		rqi->async_write = ssg_op_is_async_write(rq->cmd_flags);
 		if (rqi->async_write)
 			atomic_inc(&ssg->async_write_rqs);
-		ssg_blkcg_prepare_request(ssg, rqi);
+		ssg_blkcg_prepare_request(ssg, rqi, bio);
 	}
 }
 
