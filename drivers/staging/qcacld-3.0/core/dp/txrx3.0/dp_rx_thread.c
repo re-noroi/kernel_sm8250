@@ -758,8 +758,8 @@ QDF_STATUS dp_rx_tm_suspend(struct dp_rx_tm_handle *rx_tm_hdl)
 			continue;
 		qdf_event_reset(&rx_tm_hdl->rx_thread[i]->resume_event);
 		qdf_event_reset(&rx_tm_hdl->rx_thread[i]->suspend_event);
-		qdf_set_bit(RX_SUSPEND_EVENT,
-			    &rx_tm_hdl->rx_thread[i]->event_flag);
+		qdf_atomic_set_bit(RX_SUSPEND_EVENT,
+				   &rx_tm_hdl->rx_thread[i]->event_flag);
 		qdf_wake_up_interruptible(&rx_tm_hdl->rx_thread[i]->wait_q);
 	}
 
@@ -827,7 +827,7 @@ void dp_rx_thread_flush_by_vdev_id(struct dp_rx_thread *rx_thread,
 	qdf_nbuf_queue_head_unlock(&rx_thread->nbuf_queue);
 
 	qdf_event_reset(&rx_thread->vdev_del_event);
-	qdf_set_bit(RX_VDEV_DEL_EVENT, &rx_thread->event_flag);
+	qdf_atomic_set_bit(RX_VDEV_DEL_EVENT, &rx_thread->event_flag);
 	qdf_wake_up_interruptible(&rx_thread->wait_q);
 
 	qdf_status = qdf_wait_single_event(&rx_thread->vdev_del_event,
@@ -895,8 +895,8 @@ QDF_STATUS dp_rx_tm_resume(struct dp_rx_tm_handle *rx_tm_hdl)
 		/* postively reset event_flag for DP_RX_THREADS_SUSPENDING
 		 * state
 		 */
-		qdf_clear_bit(RX_SUSPEND_EVENT,
-			      &rx_tm_hdl->rx_thread[i]->event_flag);
+		qdf_atomic_clear_bit(RX_SUSPEND_EVENT,
+				     &rx_tm_hdl->rx_thread[i]->event_flag);
 		qdf_event_set(&rx_tm_hdl->rx_thread[i]->resume_event);
 	}
 
@@ -918,10 +918,10 @@ static QDF_STATUS dp_rx_tm_shutdown(struct dp_rx_tm_handle *rx_tm_hdl)
 	for (i = 0; i < rx_tm_hdl->num_dp_rx_threads; i++) {
 		if (!rx_tm_hdl->rx_thread[i])
 			continue;
-		qdf_set_bit(RX_SHUTDOWN_EVENT,
-			    &rx_tm_hdl->rx_thread[i]->event_flag);
-		qdf_set_bit(RX_POST_EVENT,
-			    &rx_tm_hdl->rx_thread[i]->event_flag);
+		qdf_atomic_set_bit(RX_SHUTDOWN_EVENT,
+				   &rx_tm_hdl->rx_thread[i]->event_flag);
+		qdf_atomic_set_bit(RX_POST_EVENT,
+				   &rx_tm_hdl->rx_thread[i]->event_flag);
 		qdf_wake_up_interruptible(&rx_tm_hdl->rx_thread[i]->wait_q);
 	}
 
