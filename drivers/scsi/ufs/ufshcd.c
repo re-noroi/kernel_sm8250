@@ -6736,6 +6736,10 @@ static void __ufshcd_transfer_req_compl(struct ufs_hba *hba,
 	hba->outstanding_reqs &= ~completed_reqs;
 	if (unlikely(hba->dev_cmd.stalled & completed_reqs)) {
 		ufshcd_put_dev_cmd_tag(hba, __ffs(hba->dev_cmd.stalled));
+		/*
+		 * Publish the tag release before ufshcd_exec_dev_cmd() can
+		 * reuse the descriptor without taking host_lock first.
+		 */
 		smp_store_release(&hba->dev_cmd.stalled, 0);
 	}
 
