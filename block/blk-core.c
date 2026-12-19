@@ -1891,6 +1891,10 @@ bool blk_attempt_plug_merge(struct request_queue *q, struct bio *bio,
 
 		if (rq->q != q || !blk_rq_merge_ok(rq, bio))
 			continue;
+		if (q->elevator && q->elevator->uses_mq &&
+		    q->elevator->type->ops.mq.allow_plug_merge &&
+		    !q->elevator->type->ops.mq.allow_plug_merge(rq))
+			continue;
 
 		switch (blk_try_merge(rq, bio)) {
 		case ELEVATOR_BACK_MERGE:

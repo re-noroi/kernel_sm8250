@@ -104,6 +104,15 @@ static bool ssg_allow_merge(struct request_queue *q, struct request *rq,
 	return rqi->io_class == ssg->merge_class;
 }
 
+static bool ssg_allow_plug_merge(struct request *rq)
+{
+	struct ssg_data *ssg = rq->q->elevator->elevator_data;
+	struct ssg_request_info *rqi = ssg_rq_info(ssg, rq);
+
+	/* Plug merges run outside ssg->lock, so don't use merge_class. */
+	return rqi && rqi->io_class == ssg_bio_class();
+}
+
 static bool ssg_allow_request_merge(struct request *rq, struct request *next)
 {
 	struct ssg_data *ssg = rq->q->elevator->elevator_data;
@@ -805,6 +814,7 @@ static struct elevator_type ssg_iosched = {
 		.finish_request = ssg_finish_request,
 #ifdef CONFIG_MQ_IOSCHED_SSG_CGROUP
 		.allow_merge = ssg_allow_merge,
+		.allow_plug_merge = ssg_allow_plug_merge,
 		.allow_request_merge = ssg_allow_request_merge,
 #endif
 		.next_request = elv_rb_latter_request,
