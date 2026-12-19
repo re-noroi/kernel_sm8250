@@ -6394,11 +6394,16 @@ static int ufshcd_slave_configure(struct scsi_device *sdev)
 		scsi_set_cmd_timeout_override(sdev, hba->scsi_cmd_timeout * HZ);
 	}
 
-	/* This block layer only supports disk runtime PM on legacy queues. */
-	if (!shost_use_blk_mq(sdev->host)) {
-		sdev->autosuspend_delay = UFSHCD_AUTO_SUSPEND_DELAY_MS;
-		sdev->use_rpm_auto = 1;
-	}
+	sdev->autosuspend_delay = UFSHCD_AUTO_SUSPEND_DELAY_MS;
+	sdev->use_rpm_auto = 1;
+
+	/*
+	 * Well-known LUNs do not bind to sd. Initialize their queues here,
+	 * before scsi_sysfs_add_sdev() enables runtime PM.
+	 */
+	if (q->mq_ops && scsi_is_wlun(sdev->lun))
+		blk_pm_runtime_init_autosuspend(q, &sdev->sdev_gendev,
+						sdev->autosuspend_delay);
 
 	ufshcd_crypto_setup_rq_keyslot_manager(hba, q);
 
