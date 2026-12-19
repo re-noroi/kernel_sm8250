@@ -124,7 +124,8 @@ struct elevator_mq_ops {
 
 	ANDROID_KABI_USE(1, bool (*allow_request_merge)(struct request *,
 						       struct request *));
-	ANDROID_KABI_RESERVE(2);
+	ANDROID_KABI_USE(2, int (*prepare_depth)(struct blk_mq_hw_ctx *,
+						 unsigned int));
 	ANDROID_KABI_RESERVE(3);
 	ANDROID_KABI_RESERVE(4);
 };
