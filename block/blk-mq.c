@@ -352,6 +352,7 @@ static struct request *blk_mq_get_request(struct request_queue *q,
 
 	blk_queue_enter_live(q);
 	data->q = q;
+	data->bio = bio;
 	if (likely(!data->ctx)) {
 		data->ctx = blk_mq_get_ctx(q);
 		put_ctx_on_error = true;

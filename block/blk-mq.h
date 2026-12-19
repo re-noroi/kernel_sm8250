@@ -127,6 +127,7 @@ struct blk_mq_alloc_data {
 	struct request_queue *q;
 	blk_mq_req_flags_t flags;
 	unsigned int shallow_depth;
+	struct bio *bio;
 
 	/* input & output parameter */
 	struct blk_mq_ctx *ctx;
