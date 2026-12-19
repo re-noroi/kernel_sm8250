@@ -18,7 +18,7 @@ static unsigned int shrinker_run_no;
 
 static unsigned long __count_nat_entries(struct f2fs_sb_info *sbi)
 {
-	return NM_I(sbi)->nat_cnt[RECLAIMABLE_NAT];
+	return READ_ONCE(NM_I(sbi)->nat_cnt[RECLAIMABLE_NAT]);
 }
 
 static unsigned long __count_free_nids(struct f2fs_sb_info *sbi)

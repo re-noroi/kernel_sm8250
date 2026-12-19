@@ -200,7 +200,8 @@ static struct nat_entry *__init_nat_entry(struct f2fs_nm_info *nm_i,
 	spin_unlock(&nm_i->nat_list_lock);
 
 	nm_i->nat_cnt[TOTAL_NAT]++;
-	nm_i->nat_cnt[RECLAIMABLE_NAT]++;
+	WRITE_ONCE(nm_i->nat_cnt[RECLAIMABLE_NAT],
+		   nm_i->nat_cnt[RECLAIMABLE_NAT] + 1);
 	return ne;
 }
 
@@ -231,7 +232,8 @@ static void __del_from_nat_cache(struct f2fs_nm_info *nm_i, struct nat_entry *e)
 {
 	radix_tree_delete(&nm_i->nat_root, nat_get_nid(e));
 	nm_i->nat_cnt[TOTAL_NAT]--;
-	nm_i->nat_cnt[RECLAIMABLE_NAT]--;
+	WRITE_ONCE(nm_i->nat_cnt[RECLAIMABLE_NAT],
+		   nm_i->nat_cnt[RECLAIMABLE_NAT] - 1);
 	__free_nat_entry(e);
 }
 
@@ -279,7 +281,8 @@ static void __set_nat_cache_dirty(struct f2fs_nm_info *nm_i,
 		goto refresh_list;
 
 	nm_i->nat_cnt[DIRTY_NAT]++;
-	nm_i->nat_cnt[RECLAIMABLE_NAT]--;
+	WRITE_ONCE(nm_i->nat_cnt[RECLAIMABLE_NAT],
+		   nm_i->nat_cnt[RECLAIMABLE_NAT] - 1);
 	set_nat_flag(ne, IS_DIRTY, true);
 refresh_list:
 	spin_lock(&nm_i->nat_list_lock);
@@ -300,7 +303,8 @@ static void __clear_nat_cache_dirty(struct f2fs_nm_info *nm_i,
 	set_nat_flag(ne, IS_DIRTY, false);
 	set->entry_cnt--;
 	nm_i->nat_cnt[DIRTY_NAT]--;
-	nm_i->nat_cnt[RECLAIMABLE_NAT]++;
+	WRITE_ONCE(nm_i->nat_cnt[RECLAIMABLE_NAT],
+		   nm_i->nat_cnt[RECLAIMABLE_NAT] + 1);
 }
 
 static unsigned int __gang_lookup_nat_set(struct f2fs_nm_info *nm_i,
