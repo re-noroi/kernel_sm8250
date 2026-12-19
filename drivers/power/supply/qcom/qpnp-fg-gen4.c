@@ -5514,6 +5514,8 @@ static int fg_psy_set_property(struct power_supply *psy,
 		rc = fg_gen4_set_calibrate_level(chip, pval->intval);
 		break;
 	case POWER_SUPPLY_PROP_FASTCHARGE_MODE:
+		if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY) && pval->intval)
+			return -EPERM;
 		chip->fastcharge_mode_enabled = pval->intval;
 		break;
 	case POWER_SUPPLY_PROP_SYS_TERMINATION_CURRENT:
