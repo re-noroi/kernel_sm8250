@@ -1601,7 +1601,8 @@ int ufshcd_wait_for_doorbell_clr(struct ufs_hba *hba,
 		}
 
 		ufs_spin_unlock_irqrestore(hba->host->host_lock, flags);
-		schedule();
+		/* Keep clock scaling responsive without polling as TASK_RUNNING. */
+		usleep_range(100, 200);
 		if (ktime_to_us(ktime_sub(ktime_get(), start)) >
 		    wait_timeout_us) {
 			timeout = true;
