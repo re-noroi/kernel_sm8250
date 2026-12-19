@@ -4,7 +4,7 @@ menu "TI Technologies, Inc. Charger support"
 
 config PD_POLICY_MANAGER
 	tristate "TI policy manager"
-	depends on I2C
+	depends on I2C && !ALIOTH_CP_MONITOR_ONLY
 	help
 	  Say Y to include TI PD policy manager.
 
@@ -35,12 +35,22 @@ config CHARGER_BQ25790
 config BQ2597X_CHARGE_PUMP
 	tristate "BQ2597X power supply framework based driver"
 	depends on I2C
-	select PD_POLICY_MANAGER
+	select PD_POLICY_MANAGER if !ALIOTH_CP_MONITOR_ONLY
 	help
 	  Say Y to include support for BQ2597X Charge Pump driver based on
 	  power supply framework.
 	  BQ2597X is a div2 charge pump capable of delivering 8A charge current
 	  with very high efficiency.
+
+config ALIOTH_CP_MONITOR_ONLY
+	bool "Keep the Alioth charge pump in monitoring mode"
+	depends on BOARD_ALIOTH && BQ2597X_CHARGE_PUMP=y && !CHARGER_LN8000
+	default n
+	help
+	  Keep BQ2597x measurements and fault reporting but disable charge
+	  pump conversion and the PPS and QC policy managers. Restrict wired
+	  charging to fixed 5 V through SMB5. This does not electrically
+	  isolate a faulty charge pump.
 
 config BQ2597X_CHARGE_PUMP_DAGU
 	tristate "BQ2597X power supply framework based driver"

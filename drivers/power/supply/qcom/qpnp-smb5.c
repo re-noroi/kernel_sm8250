@@ -1038,11 +1038,14 @@ static int smb5_parse_dt_misc(struct smb5 *chip, struct device_node *node)
 	}
 
 	chip->dt.hvdcp_disable = of_property_read_bool(node,
-						"qcom,hvdcp-disable");
-	chg->hvdcp_disable = chip->dt.hvdcp_disable;
-
+					"qcom,hvdcp-disable");
 	chip->dt.hvdcp_autonomous = of_property_read_bool(node,
-						"qcom,hvdcp-autonomous-enable");
+					"qcom,hvdcp-autonomous-enable");
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY)) {
+		chip->dt.hvdcp_disable = true;
+		chip->dt.hvdcp_autonomous = false;
+	}
+	chg->hvdcp_disable = chip->dt.hvdcp_disable;
 
 	chip->dt.auto_recharge_soc = -EINVAL;
 	rc = of_property_read_u32(node, "qcom,auto-recharge-soc",
