@@ -774,7 +774,7 @@ static void smp_cross_call_common(const struct cpumask *cpumask,
 	unsigned int cpu;
 
 	for_each_cpu(cpu, cpumask)
-		per_cpu(pending_ipi, cpu) = true;
+		WRITE_ONCE(per_cpu(pending_ipi, cpu), true);
 
 	smp_cross_call(cpumask, func);
 }
@@ -955,7 +955,7 @@ void handle_IPI(int ipinr, struct pt_regs *regs)
 
 	if ((unsigned)ipinr < NR_IPI)
 		trace_ipi_exit_rcuidle(ipi_types[ipinr]);
-	per_cpu(pending_ipi, cpu) = false;
+	WRITE_ONCE(per_cpu(pending_ipi, cpu), false);
 	set_irq_regs(old_regs);
 }
 
