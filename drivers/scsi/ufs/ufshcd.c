@@ -473,6 +473,8 @@ static struct ufs_dev_fix ufs_fixups[] = {
 
 static irqreturn_t ufshcd_intr(int irq, void *__hba);
 static irqreturn_t ufshcd_tmc_handler(struct ufs_hba *hba);
+static void __ufshcd_transfer_req_compl(struct ufs_hba *hba,
+					unsigned long completed_reqs);
 static void ufshcd_async_scan(void *data, async_cookie_t cookie);
 static int ufshcd_reset_and_restore(struct ufs_hba *hba);
 static int ufshcd_eh_host_reset_handler(struct scsi_cmnd *cmd);
@@ -4124,15 +4126,14 @@ static int ufshcd_wait_for_dev_cmd(struct ufs_hba *hba,
 		err = -ETIMEDOUT;
 		dev_dbg(hba->dev, "%s: dev_cmd request timedout, tag %d\n",
 			__func__, lrbp->task_tag);
-		if (!ufshcd_clear_cmd(hba, lrbp->task_tag))
-			/* successfully cleared the command, retry if needed */
+		if (!ufshcd_clear_cmd(hba, lrbp->task_tag)) {
+			/* The IRQ may already have accounted for this command. */
+			ufs_spin_lock_irqsave(hba->host->host_lock, flags);
+			if (test_bit(lrbp->task_tag, &hba->outstanding_reqs))
+				__ufshcd_transfer_req_compl(hba, BIT(lrbp->task_tag));
+			ufs_spin_unlock_irqrestore(hba->host->host_lock, flags);
 			err = -EAGAIN;
-		/*
-		 * in case of an error, after clearing the doorbell,
-		 * we also need to clear the outstanding_request
-		 * field in hba
-		 */
-		ufshcd_outstanding_req_clear(hba, lrbp->task_tag);
+		}
 	}
 
 	if (err && err != -EAGAIN)
@@ -4210,6 +4211,11 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba,
 	}
 
 	lockdep_assert_held(&hba->dev_cmd.lock);
+	/* A late completion must never signal a subsequent command's waiter. */
+	if (smp_load_acquire(&hba->dev_cmd.stalled)) {
+		err = -EBUSY;
+		goto out_unlock;
+	}
 	if (shost_use_blk_mq(hba->host)) {
 		/* The mutex serializes use of the slot outside the tag set. */
 		tag = hba->nutrs - 1;
@@ -4226,14 +4232,15 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba,
 	if (unlikely(err))
 		goto out_put_tag;
 
-	hba->dev_cmd.complete = &wait;
-
 	ufshcd_add_query_upiu_trace(hba, tag, "query_send");
 	/* Make sure descriptors are ready before ringing the doorbell */
 	wmb();
 	ufs_spin_lock_irqsave(hba->host->host_lock, flags);
+	hba->dev_cmd.complete = &wait;
 	ufshcd_vops_setup_xfer_req(hba, tag, (lrbp->cmd ? true : false));
 	err = ufshcd_send_command(hba, tag);
+	if (err)
+		hba->dev_cmd.complete = NULL;
 	ufs_spin_unlock_irqrestore(hba->host->host_lock, flags);
 	if (err) {
 		dev_err(hba->dev, "%s: failed sending command, %d\n",
@@ -4246,8 +4253,29 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba,
 			err ? "query_complete_err" : "query_complete");
 
 out_put_tag:
+	if (err == -ETIMEDOUT) {
+		ufs_spin_lock_irqsave(hba->host->host_lock, flags);
+		if (test_bit(tag, &hba->outstanding_reqs)) {
+			/* Leave the slot to the completion or reset path. */
+			WRITE_ONCE(hba->dev_cmd.stalled, BIT(tag));
+			if (hba->ufshcd_state == UFSHCD_STATE_OPERATIONAL &&
+			    !ufshcd_eh_in_progress(hba) &&
+			    !hba->pm_op_in_progress && !oops_in_progress &&
+			    !ufshcd_is_shutdown_ongoing(hba) &&
+			    hba->sdev_ufs_device) {
+				hba->force_host_reset = true;
+				ufshcd_set_eh_in_progress(hba);
+				hba->ufshcd_state = UFSHCD_STATE_EH_SCHEDULED;
+				queue_work(hba->recovery_wq, &hba->eh_work);
+			}
+			ufs_spin_unlock_irqrestore(hba->host->host_lock, flags);
+			goto out_unlock;
+		}
+		ufs_spin_unlock_irqrestore(hba->host->host_lock, flags);
+	}
 	ufshcd_put_dev_cmd_tag(hba, tag);
 	wake_up(&hba->dev_cmd.tag_wq);
+out_unlock:
 	if (has_read_lock)
 		up_read(&hba->lock);
 	return err;
@@ -6705,8 +6733,11 @@ static void __ufshcd_transfer_req_compl(struct ufs_hba *hba,
 			hba->clk_scaling.active_reqs--;
 	}
 
-	/* clear corresponding bits of completed commands */
-	hba->outstanding_reqs ^= completed_reqs;
+	hba->outstanding_reqs &= ~completed_reqs;
+	if (unlikely(hba->dev_cmd.stalled & completed_reqs)) {
+		ufshcd_put_dev_cmd_tag(hba, __ffs(hba->dev_cmd.stalled));
+		smp_store_release(&hba->dev_cmd.stalled, 0);
+	}
 
 	ufshcd_clk_scaling_update_busy(hba);
 
@@ -6805,7 +6836,7 @@ static irqreturn_t ufshcd_transfer_req_compl(struct ufs_hba *hba)
 		ufshcd_reset_intr_aggr(hba);
 
 	tr_doorbell = ufshcd_readl(hba, REG_UTP_TRANSFER_REQ_DOOR_BELL);
-	completed_reqs = tr_doorbell ^ hba->outstanding_reqs;
+	completed_reqs = hba->outstanding_reqs & ~tr_doorbell;
 
 	if (completed_reqs) {
 		__ufshcd_transfer_req_compl(hba, completed_reqs);
@@ -7526,7 +7557,7 @@ skip_pending_xfer_clear:
 		 * If there is no slot empty at this moment then free up last
 		 * slot forcefully.
 		 */
-		if (!shost_use_blk_mq(hba->host) &&
+		if (!shost_use_blk_mq(hba->host) && !hba->dev_cmd.stalled &&
 		    hba->outstanding_reqs == GENMASK(hba->nutrs - 1, 0))
 			__ufshcd_transfer_req_compl(hba,
 						    (1UL << (hba->nutrs - 1)));
