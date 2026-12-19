@@ -417,6 +417,18 @@ int blk_mq_tag_update_depth(struct blk_mq_hw_ctx *hctx,
 		if (tdepth > 16 * BLKDEV_MAX_RQ)
 			return -EINVAL;
 
+		/* Reserve scheduler metadata before replacing the live tag map. */
+		if (tagsptr == &hctx->sched_tags && hctx->queue->elevator) {
+			struct elevator_type *e = hctx->queue->elevator->type;
+
+			if (e->ops.mq.prepare_depth) {
+				int err = e->ops.mq.prepare_depth(hctx, tdepth);
+
+				if (err)
+					return err;
+			}
+		}
+
 		new = blk_mq_alloc_rq_map(set, hctx->queue_num, tdepth,
 				tags->nr_reserved_tags);
 		if (!new)
