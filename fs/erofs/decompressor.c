@@ -12,9 +12,13 @@
 #endif
 
 #define LZ4_MAX_DISTANCE_PAGES	(DIV_ROUND_UP(LZ4_DISTANCE_MAX, PAGE_SIZE) + 1)
-#ifndef LZ4_DECOMPRESS_INPLACE_MARGIN
-#define LZ4_DECOMPRESS_INPLACE_MARGIN(srcsize)  (((srcsize) >> 8) + 32)
-#endif
+
+/*
+ * Both the NEON match loop and LZ4_wildCopy64 can write a full 64-byte
+ * stripe. Leave room for it and for the final literal run's token and
+ * length bytes (one initial byte, then one per 256 encoded bytes).
+ */
+#define Z_EROFS_LZ4_MARGIN(size) (((size) >> 8) + 2 + 64)
 
 struct z_erofs_decompressor {
 	/*
@@ -142,7 +146,7 @@ static void *z_erofs_handle_inplace_io(struct z_erofs_decompress_req *rq,
 
 	if (rq->inplace_io) {
 		if (rq->partial_decoding || !support_0padding ||
-		    ofull - oend < LZ4_DECOMPRESS_INPLACE_MARGIN(inputsize))
+		    ofull - oend < Z_EROFS_LZ4_MARGIN(inputsize))
 			goto docopy;
 
 		for (i = 0; i < nrpages_in; ++i)
