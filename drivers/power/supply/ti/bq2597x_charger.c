@@ -456,6 +456,9 @@ static int bq2597x_enable_charge(struct bq2597x *bq, bool enable)
 	int ret;
 	u8 val;
 
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY) && enable)
+		return -EPERM;
+
 	if (enable)
 		val = BQ2597X_CHG_ENABLE;
 	else
@@ -1773,10 +1776,32 @@ static int bq2597x_init_regulation(struct bq2597x *bq)
 	return 0;
 }
 
+static int bq2597x_disable_and_verify(struct bq2597x *bq)
+{
+	bool enabled;
+	int ret;
+
+	ret = bq2597x_enable_charge(bq, false);
+	if (ret)
+		return ret;
+
+	ret = bq2597x_check_charge_enabled(bq, &enabled);
+	if (ret)
+		return ret;
+
+	return enabled ? -EIO : 0;
+}
+
 static int bq2597x_init_device(struct bq2597x *bq)
 {
 	int ret;
 	u8 val;
+
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY)) {
+		ret = bq2597x_disable_and_verify(bq);
+		if (ret)
+			return ret;
+	}
 
 	if (bq->chip_vendor == NU2105) {
 		//Set AC_OVP [0:2] = 0
@@ -1837,7 +1862,7 @@ static int bq2597x_set_present(struct bq2597x *bq, bool present)
 	bq->usb_present = present;
 
 	if (present)
-		bq2597x_init_device(bq);
+		return bq2597x_init_device(bq);
 
 	return 0;
 }
@@ -1875,6 +1900,9 @@ static ssize_t bq2597x_store_register(struct device *dev,
 	int ret;
 	unsigned int reg;
 	unsigned int val;
+
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+		return -EPERM;
 
 	ret = sscanf(buf, "%x %x", &reg, &val);
 	if (ret == 2 && reg <= 0x36)
@@ -1989,7 +2017,9 @@ static int bq2597x_charger_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
-		bq2597x_check_charge_enabled(bq, &bq->charge_enabled);
+		ret = bq2597x_check_charge_enabled(bq, &bq->charge_enabled);
+		if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY) && ret)
+			return ret;
 		val->intval = bq->charge_enabled;
 		bq_dbg("POWER_SUPPLY_PROP_CHARGING_ENABLED: %s\n",
 			val->intval ? "enable" : "disable");
@@ -2126,15 +2156,21 @@ static int bq2597x_charger_set_property(struct power_supply *psy,
 
 	switch (prop) {
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+		if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY)) {
+			if (val->intval)
+				return -EPERM;
+			return bq2597x_disable_and_verify(bq);
+		}
 		bq2597x_enable_charge(bq, val->intval);
 		bq2597x_check_charge_enabled(bq, &bq->charge_enabled);
 		bq_dbg("POWER_SUPPLY_PROP_CHARGING_ENABLED: %s\n",
 			val->intval ? "enable" : "disable");
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
-		bq2597x_set_present(bq, !!val->intval);
-		break;
+		return bq2597x_set_present(bq, !!val->intval);
 	case POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_QC3:
+		if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+			return -EPERM;
 		bq2597x_set_bus_protection(bq, val->intval);
 		break;
 	default:
@@ -2152,7 +2188,7 @@ static int bq2597x_charger_is_writeable(struct power_supply *psy,
 	switch (prop) {
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
 	case POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_QC3:
-		ret = 1;
+		ret = !IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY);
 		break;
 	default:
 		ret = 0;
@@ -2428,6 +2464,9 @@ static void create_debugfs_entry(struct bq2597x *bq)
 		debugfs_create_file("registers", S_IFREG | S_IRUGO,
 				    bq->debug_root, bq, &reg_debugfs_ops);
 
+		if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+			return;
+
 		debugfs_create_x32("skip_reads", S_IFREG | S_IWUSR | S_IRUGO,
 				   bq->debug_root, &(bq->skip_reads));
 		debugfs_create_x32("skip_writes", S_IFREG | S_IWUSR | S_IRUGO,
@@ -2605,6 +2644,11 @@ static int bq2597x_resume(struct device *dev)
 		//bq2597x_charger_interrupt(client->irq, bq);
 	} else {
 		mutex_unlock(&bq->irq_complete);
+	}
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY) &&
+	    bq2597x_disable_and_verify(bq)) {
+		bq_err("Cannot confirm charge pump is off on resume\n");
+		return -EIO;
 	}
 	bq2597x_enable_adc(bq, true);
 	power_supply_changed(bq->fc2_psy);

@@ -901,6 +901,9 @@ int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable)
 	int termi = -220, batt_temp = 0;
 	bool temp_valid;
 
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+		enable = false;
+
 	if (!chg->bms_psy)
 		return 0;
 
@@ -1393,6 +1396,9 @@ void smblib_hvdcp_detect_enable(struct smb_charger *chg, bool enable)
 {
 	int rc;
 	u8 mask;
+
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+		enable = false;
 
 	mask = HVDCP_AUTH_ALG_EN_CFG_BIT | HVDCP_EN_BIT;
 	rc = smblib_masked_write(chg, USBIN_OPTIONS_1_CFG_REG, mask,
@@ -4066,6 +4072,9 @@ static int smblib_dp_pulse(struct smb_charger *chg)
 {
 	int rc;
 
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+		return -EPERM;
+
 	/* QC 3.0 increment */
 	rc = smblib_masked_write(chg, CMD_HVDCP_2_REG, SINGLE_INCREMENT_BIT,
 			SINGLE_INCREMENT_BIT);
@@ -4093,6 +4102,9 @@ static int smblib_dm_pulse(struct smb_charger *chg)
 int smblib_force_vbus_voltage(struct smb_charger *chg, u8 val)
 {
 	int rc;
+
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY) && val != FORCE_5V_BIT)
+		return -EPERM;
 
 	rc = smblib_masked_write(chg, CMD_HVDCP_2_REG, val, val);
 	if (rc < 0)
@@ -4192,6 +4204,9 @@ int smblib_dp_dm(struct smb_charger *chg, int val)
 	int target_icl_ua, rc = 0;
 	union power_supply_propval pval;
 	u8 stat;
+
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+		return -EPERM;
 
 	if (chg->use_bq_pump) {
 		pr_info("dp_dm is controled by our self\n");
@@ -4376,6 +4391,9 @@ int smblib_dp_dm(struct smb_charger *chg, int val)
 int smblib_dp_dm_bq(struct smb_charger *chg, int val)
 {
 	int rc = 0, qc3p5_dp_cnt = 0;
+
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+		return -EPERM;
 
 	/* if raise_vbus work is running, ignore dp_dm pulses */
 	if (chg->raise_vbus_to_detect)
@@ -9038,7 +9056,8 @@ static void smblib_handle_hvdcp_3p0_auth_done(struct smb_charger *chg,
 	const struct apsd_result *apsd_result;
 	int rc;
 
-	if (!rising || chg->qc2_unsupported)
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY) ||
+	    !rising || chg->qc2_unsupported)
 		return;
 
 	if (chg->qc3p5_supported) {

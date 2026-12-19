@@ -922,6 +922,15 @@ static int pd_send_ext_msg(struct usbpd *pd, u8 msg_type,
 	return 0;
 }
 
+static bool pd_sink_pdo_allowed(int pos, u32 pdo)
+{
+	if (!IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+		return true;
+
+	return pos == 1 && PD_SRC_PDO_TYPE(pdo) == PD_SRC_PDO_TYPE_FIXED &&
+		PD_SRC_PDO_FIXED_VOLTAGE(pdo) == 5000 / 50;
+}
+
 static int pd_select_pdo(struct usbpd *pd, int pdo_pos, int uv, int ua)
 {
 	int curr;
@@ -929,6 +938,9 @@ static int pd_select_pdo(struct usbpd *pd, int pdo_pos, int uv, int ua)
 	bool mismatch = false;
 	u8 type;
 	u32 pdo = pd->received_pdos[pdo_pos - 1];
+
+	if (!pd_sink_pdo_allowed(pdo_pos, pdo))
+		return -EPERM;
 
 	type = PD_SRC_PDO_TYPE(pdo);
 	if (type == PD_SRC_PDO_TYPE_FIXED) {
@@ -1008,6 +1020,9 @@ static int pd_select_pdo_for_bq(struct usbpd *pd, int pdo_pos, int uv, int ua)
 	bool mismatch = false;
 	u8 type;
 	u32 pdo = pd->received_pdos[pdo_pos - 1];
+
+	if (!pd_sink_pdo_allowed(pdo_pos, pdo))
+		return -EPERM;
 
 	type = PD_SRC_PDO_TYPE(pdo);
 	if (type == PD_SRC_PDO_TYPE_FIXED) {
@@ -1102,6 +1117,9 @@ static int pd_eval_src_caps(struct usbpd *pd)
 		start_usb_peripheral(pd);
 
 	/* Select the first PDO (vSafe5V) immediately. */
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+		return pd_select_pdo(pd, 1, 0, 0);
+
 	/* Select thr first PDO for zimi adapter*/
 #ifndef CONFIG_BOARD_MUNCH
 	if (pd->batt_2s && pd->adapter_id == 0xA819)
@@ -5629,6 +5647,9 @@ static void usbpd_fixed_pdo_workfunc(struct work_struct *w)
 	union power_supply_propval val = {0};
 	int ret;
 
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY))
+		return;
+
 	/* A power role swap can invalidate a queued sink request. */
 	if (pd->current_pr != PR_SINK)
 		return;
@@ -5692,6 +5713,14 @@ static void usbpd_pdo_workfunc(struct work_struct *w)
 	union power_supply_propval val = {0};
 	int pps_max_watts = 0;
 	int pps_max_mwatt = 0;
+
+	if (IS_ENABLED(CONFIG_ALIOTH_CP_MONITOR_ONLY)) {
+		pd->fix_pdo_5v = true;
+		val.intval = POWER_SUPPLY_PD_ACTIVE;
+		power_supply_set_property(pd->usb_psy,
+					  POWER_SUPPLY_PROP_PD_ACTIVE, &val);
+		return;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(pd->received_pdos); i++) {
 		u32 pdo = pd->received_pdos[i];
