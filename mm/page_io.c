@@ -250,6 +250,7 @@ bad_bmap:
 
 int vm_kcompressd __read_mostly = 24;
 
+#ifdef CONFIG_KCOMPRESSD_STATS
 struct kcompressd_stats {
 	unsigned long queued;
 	unsigned long worker;
@@ -260,7 +261,6 @@ struct kcompressd_stats {
 
 static struct kcompressd_stats kcompressd_stats[MAX_NUMNODES];
 
-#ifdef CONFIG_PROC_FS
 static int kcompressd_show(struct seq_file *m, void *v)
 {
 	int nid;
@@ -296,11 +296,37 @@ static int kcompressd_show(struct seq_file *m, void *v)
 
 static int __init kcompressd_proc_init(void)
 {
-	if (IS_ENABLED(CONFIG_ZRAM))
-		proc_create_single("kcompressd", 0400, NULL, kcompressd_show);
+	proc_create_single("kcompressd", 0400, NULL, kcompressd_show);
 	return 0;
 }
 late_initcall(kcompressd_proc_init);
+
+static inline void kcompressd_account_store(pg_data_t *pgdat, bool queued,
+					    bool assisted)
+{
+	struct kcompressd_stats *stats = &kcompressd_stats[pgdat->node_id];
+
+	if (queued) {
+		stats->queued++;
+		stats->peak = max(stats->peak, kfifo_len(&pgdat->kcompress_fifo));
+	} else {
+		stats->fallback++;
+	}
+	if (assisted)
+		stats->assisted++;
+}
+
+static inline void kcompressd_account_worker(pg_data_t *pgdat)
+{
+	struct kcompressd_stats *stats = &kcompressd_stats[pgdat->node_id];
+
+	/* Only the worker or its post-stop drain writes this counter. */
+	WRITE_ONCE(stats->worker, stats->worker + 1);
+}
+#else
+static inline void kcompressd_account_store(pg_data_t *pgdat, bool queued,
+					    bool assisted) { }
+static inline void kcompressd_account_worker(pg_data_t *pgdat) { }
 #endif
 
 static void do_swapout(struct page *page)
@@ -327,7 +353,6 @@ static void do_swapout(struct page *page)
 static bool kcompressd_store(struct page *page)
 {
 	pg_data_t *pgdat = NODE_DATA(page_to_nid(page));
-	struct kcompressd_stats *stats = &kcompressd_stats[pgdat->node_id];
 	unsigned int limit = READ_ONCE(vm_kcompressd);
 	struct page *head = NULL;
 	struct swap_info_struct *sis;
@@ -356,16 +381,10 @@ static bool kcompressd_store(struct page *page)
 		goto out;
 
 	queued = kfifo_put(&pgdat->kcompress_fifo, page);
-	if (queued) {
+	if (queued)
 		get_page(page);
-		stats->queued++;
-		stats->peak = max(stats->peak, kfifo_len(&pgdat->kcompress_fifo));
-	}
-	if (head)
-		stats->assisted++;
 out:
-	if (!queued)
-		stats->fallback++;
+	kcompressd_account_store(pgdat, queued, !!head);
 	spin_unlock_irqrestore(&pgdat->kcompress_fifo_lock, flags);
 	if (queued)
 		wake_up_interruptible(&pgdat->kcompressd_wait);
@@ -405,14 +424,12 @@ out:
 
 static void kcompressd_drain(pg_data_t *pgdat)
 {
-	struct kcompressd_stats *stats = &kcompressd_stats[pgdat->node_id];
 	struct page *page;
 
 	while (kfifo_out_spinlocked(&pgdat->kcompress_fifo, &page, 1,
 				    &pgdat->kcompress_fifo_lock)) {
 		do_swapout(page);
-		/* Only the worker or its post-stop drain writes this counter. */
-		WRITE_ONCE(stats->worker, stats->worker + 1);
+		kcompressd_account_worker(pgdat);
 	}
 }
 

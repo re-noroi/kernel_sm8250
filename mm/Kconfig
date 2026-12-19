@@ -638,6 +638,16 @@ config Z3FOLD
 	  page. It is a ZBUD derivative so the simplicity and determinism are
 	  still there.
 
+config KCOMPRESSD_STATS
+	bool "Collect kcompressd queue statistics"
+	depends on SWAP && ZRAM && PROC_FS
+	default n
+	help
+	  Track per-node queue peaks, queued pages, worker completions,
+	  assists and fallbacks and expose them through /proc/kcompressd.
+	  Leave this disabled to avoid accounting on the swapout path.
+	  This option does not control the compression worker itself.
+
 config ZSMALLOC
 	tristate "N:1 compression allocator (zsmalloc)"
 	depends on MMU
