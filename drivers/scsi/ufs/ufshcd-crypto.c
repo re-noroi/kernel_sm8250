@@ -370,7 +370,8 @@ EXPORT_SYMBOL_GPL(ufshcd_crypto_setup_rq_keyslot_manager_spec);
 void ufshcd_crypto_destroy_rq_keyslot_manager_spec(struct ufs_hba *hba,
 						   struct request_queue *q)
 {
-	keyslot_manager_destroy(hba->ksm);
+	if (q && q->ksm == hba->ksm)
+		q->ksm = NULL;
 }
 EXPORT_SYMBOL_GPL(ufshcd_crypto_destroy_rq_keyslot_manager_spec);
 
@@ -426,13 +427,32 @@ void ufshcd_crypto_disable(struct ufs_hba *hba)
 	return ufshcd_crypto_disable_spec(hba);
 }
 
+static void ufshcd_destroy_ksm(void *data)
+{
+	keyslot_manager_destroy(data);
+}
+
 int ufshcd_hba_init_crypto(struct ufs_hba *hba)
 {
-	if (hba->crypto_vops && hba->crypto_vops->hba_init_crypto)
-		return hba->crypto_vops->hba_init_crypto(hba,
-							 &ufshcd_ksm_ops);
+	int err;
 
-	return ufshcd_hba_init_crypto_spec(hba, &ufshcd_ksm_ops);
+	if (hba->crypto_vops && hba->crypto_vops->hba_init_crypto)
+		err = hba->crypto_vops->hba_init_crypto(hba, &ufshcd_ksm_ops);
+	else
+		err = ufshcd_hba_init_crypto_spec(hba, &ufshcd_ksm_ops);
+
+	/* All LUNs share one manager. QTI can fail after creating it. */
+	if (!hba->ksm)
+		return err;
+	if (err) {
+		keyslot_manager_destroy(hba->ksm);
+	} else {
+		err = devm_add_action_or_reset(hba->dev, ufshcd_destroy_ksm,
+					       hba->ksm);
+	}
+	if (err)
+		hba->ksm = NULL;
+	return err;
 }
 
 void ufshcd_crypto_setup_rq_keyslot_manager(struct ufs_hba *hba,
