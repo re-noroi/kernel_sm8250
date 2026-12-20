@@ -2071,12 +2071,20 @@ extern void trigger_load_balance(struct rq *rq);
 void set_cpus_allowed_common(struct task_struct *p,
 			     const struct cpumask *new_mask, u32 flags);
 
+static inline bool can_push_current(struct rq *rq)
+{
+	struct task_struct *p = rq->curr;
+
+	return !rq->push_busy && p->nr_cpus_allowed > 1 &&
+	       !is_migration_disabled(p) && p->sched_class->find_lock_rq;
+}
+
 static inline struct task_struct *get_push_task(struct rq *rq)
 {
 	struct task_struct *p = rq->curr;
 
 	lockdep_assert_held(&rq->lock);
-	if (rq->push_busy || p->nr_cpus_allowed == 1 || is_migration_disabled(p))
+	if (!can_push_current(rq))
 		return NULL;
 
 	rq->push_busy = true;

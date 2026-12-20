@@ -1748,7 +1748,8 @@ static struct task_struct *pick_highest_pushable_task(struct rq *rq, int cpu)
 		return NULL;
 
 	plist_for_each_entry(p, head, pushable_tasks) {
-		if (pick_rt_task(rq, p, cpu))
+		if (pick_rt_task(rq, p, cpu) &&
+		    (!is_migration_disabled(p) || can_push_current(rq)))
 			return p;
 	}
 
@@ -1907,16 +1908,22 @@ static struct rq *find_lock_lowest_rq(struct task_struct *task, struct rq *rq)
 	return lowest_rq;
 }
 
-static struct task_struct *pick_next_pushable_task(struct rq *rq)
+static struct task_struct *pick_next_pushable_task(struct rq *rq, bool pull)
 {
 	struct task_struct *p;
 
 	if (!has_pushable_tasks(rq))
 		return NULL;
 
-	p = plist_first_entry(&rq->rt.pushable_tasks,
-			      struct task_struct, pushable_tasks);
+	plist_for_each_entry(p, &rq->rt.pushable_tasks, pushable_tasks) {
+		if (!is_migration_disabled(p) ||
+		    (pull && rq->curr->sched_class == &rt_sched_class &&
+		     can_push_current(rq)))
+			goto found;
+	}
+	return NULL;
 
+found:
 	BUG_ON(rq->cpu != task_cpu(p));
 	BUG_ON(task_current(rq, p));
 	BUG_ON(p->nr_cpus_allowed <= 1);
@@ -1941,7 +1948,7 @@ static int push_rt_task(struct rq *rq, bool pull)
 	if (!rq->rt.overloaded)
 		return 0;
 
-	next_task = pick_next_pushable_task(rq);
+	next_task = pick_next_pushable_task(rq, pull);
 	if (!next_task)
 		return 0;
 
@@ -1960,16 +1967,15 @@ retry:
 		struct task_struct *push_task;
 		int cpu;
 
-		if (!pull || rq->push_busy)
-			return 0;
-
-		/* rt_task() also matches SCHED_FIFO stoppers. */
-		if (rq->curr->sched_class != &rt_sched_class)
-			return 0;
-
 		cpu = find_lowest_rq(rq->curr);
-		if (cpu == -1 || cpu == rq->cpu)
-			return 0;
+		if (cpu == -1 || cpu == rq->cpu) {
+			/* No destination for the blocker. Try a movable task. */
+			pull = false;
+			next_task = pick_next_pushable_task(rq, pull);
+			if (!next_task)
+				return 0;
+			goto retry;
+		}
 
 		/* Move the blocker instead of the pinned candidate. */
 		push_task = get_push_task(rq);
@@ -2002,7 +2008,7 @@ retry:
 		 * run-queue and is also still the next task eligible for
 		 * pushing.
 		 */
-		task = pick_next_pushable_task(rq);
+		task = pick_next_pushable_task(rq, pull);
 		if (task == next_task) {
 			/*
 			 * The task hasn't migrated, and is still the next

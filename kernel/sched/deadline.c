@@ -1948,7 +1948,8 @@ next_node:
 	if (next_node) {
 		p = rb_entry(next_node, struct task_struct, pushable_dl_tasks);
 
-		if (pick_dl_task(rq, p, cpu))
+		if (pick_dl_task(rq, p, cpu) &&
+		    (!is_migration_disabled(p) || can_push_current(rq)))
 			return p;
 
 		next_node = rb_next(next_node);
@@ -2108,14 +2109,17 @@ static struct rq *find_lock_later_rq(struct task_struct *task, struct rq *rq)
 
 static struct task_struct *pick_next_pushable_dl_task(struct rq *rq)
 {
+	struct rb_node *node = rq->dl.pushable_dl_tasks_root.rb_leftmost;
 	struct task_struct *p;
 
-	if (!has_pushable_dl_tasks(rq))
-		return NULL;
+	for (; node; node = rb_next(node)) {
+		p = rb_entry(node, struct task_struct, pushable_dl_tasks);
+		if (!is_migration_disabled(p))
+			goto found;
+	}
+	return NULL;
 
-	p = rb_entry(rq->dl.pushable_dl_tasks_root.rb_leftmost,
-		     struct task_struct, pushable_dl_tasks);
-
+found:
 	WARN_ON_ONCE(rq->cpu != task_cpu(p));
 	WARN_ON_ONCE(task_current(rq, p));
 	WARN_ON_ONCE(p->nr_cpus_allowed <= 1);
@@ -2156,9 +2160,6 @@ retry:
 		resched_curr(rq);
 		return 0;
 	}
-
-	if (is_migration_disabled(next_task))
-		return 0;
 
 	if (WARN_ON(next_task == rq->curr))
 		return 0;
