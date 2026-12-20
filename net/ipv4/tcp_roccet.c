@@ -1332,6 +1332,15 @@ static void roccet_control(struct sock *sk, const struct rate_sample *rs)
 	u32 now = jiffies_to_usecs(tcp_jiffies32);
 	enum roccet_state prev_state = ca->state;
 
+	/* The SYN-ACK can reach congestion control before tcp_init_transfer().
+	 * roccet_reset() seeds the minimum with U32_MAX, never zero. Keep
+	 * the initial pacing estimate without growing cwnd on the SYN.
+	 */
+	if (unlikely(!ca->curr_min_rtt)) {
+		roccet_update_pacing_rate(sk);
+		return;
+	}
+
 	/* Update ack rate. Even on no new acks/sacks. */
 	update_ack_rate(ca, rs->acked_sacked, now);
 	/* Only update RTT metrics if we have new acks/sacks in order to keep
