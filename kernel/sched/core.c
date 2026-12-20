@@ -2628,6 +2628,17 @@ ttwu_stat(struct task_struct *p, int cpu, int wake_flags)
 		__schedstat_inc(p->se.statistics.nr_wakeups_sync);
 }
 
+/* A delayed sleeper can migrate before it wakes up. */
+static inline void sched_iowait_end(struct task_struct *p)
+{
+	if (p->iowait_cpu < 0)
+		return;
+
+	delayacct_blkio_end(p);
+	atomic_dec(&cpu_rq(p->iowait_cpu)->nr_iowait);
+	p->iowait_cpu = -1;
+}
+
 /*
  * Mark the task runnable and perform wakeup-preemption.
  */
@@ -2636,12 +2647,7 @@ static void ttwu_do_wakeup(struct rq *rq, struct task_struct *p, int wake_flags,
 {
 	check_preempt_curr(rq, p, wake_flags);
 
-	if (p->in_iowait && p->iowait_started) {
-		delayacct_blkio_end(p);
-		atomic_dec(&cpu_rq(p->iowait_cpu)->nr_iowait);
-		p->iowait_started = 0;
-	}
-
+	sched_iowait_end(p);
 	p->state = TASK_RUNNING;
 	trace_sched_wakeup(p);
 
@@ -2725,12 +2731,7 @@ static int ttwu_remote(struct task_struct *p, int wake_flags)
 			check_preempt_curr(rq, p, wake_flags);
 		}
 
-		if (p->in_iowait && p->iowait_started) {
-			delayacct_blkio_end(p);
-			atomic_dec(&cpu_rq(p->iowait_cpu)->nr_iowait);
-			p->iowait_started = 0;
-		}
-
+		sched_iowait_end(p);
 		p->state = TASK_RUNNING;
 		trace_sched_wakeup(p);
 		ret = 1;
@@ -3305,6 +3306,7 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 {
 	p->on_rq			= 0;
+	p->iowait_cpu			= -1;
 
 	p->se.on_rq			= 0;
 	p->se.exec_start		= 0;
@@ -4747,7 +4749,6 @@ static void __sched notrace __schedule(bool preempt)
 				prev->iowait_cpu = cpu_of(rq);
 				atomic_inc(&rq->nr_iowait);
 				delayacct_blkio_start();
-				prev->iowait_started = 1;
 			}
 
 			/*

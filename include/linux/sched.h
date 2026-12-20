@@ -755,10 +755,9 @@ struct task_struct {
 	 */
 	int				recent_used_cpu;
 	int				wake_cpu;
-	/* CPU charged while in_iowait. */
-	int				iowait_cpu;
-	int				iowait_started;
 #endif
+	/* CPU charged for the current I/O sleep, or -1 if uncharged. */
+	int				iowait_cpu;
 	int				on_rq;
 
 	int				prio;
