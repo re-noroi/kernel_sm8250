@@ -1853,11 +1853,13 @@ void migrate_disable(void)
 	struct task_struct *p = current;
 
 	if (p->migration_disabled) {
+		SCHED_WARN_ON(p->migration_disabled == U16_MAX);
 		p->migration_disabled++;
 		return;
 	}
 
 	preempt_disable();
+	SCHED_WARN_ON(p->cpus_ptr != &p->cpus_allowed);
 	this_rq()->nr_pinned++;
 	p->migration_disabled = 1;
 	preempt_enable();
@@ -1891,6 +1893,8 @@ void migrate_enable(void)
 	 * regular cpus_allowed, otherwise things that race (eg.
 	 * select_fallback_rq) get confused.
 	 */
+	SCHED_WARN_ON(p->cpus_ptr != &p->cpus_allowed);
+	SCHED_WARN_ON(!this_rq()->nr_pinned);
 	barrier();
 	p->migration_disabled = 0;
 	this_rq()->nr_pinned--;
@@ -2229,6 +2233,13 @@ __do_set_cpus_allowed(struct task_struct *p, struct affinity_context *ctx)
 
 	lockdep_assert_held(&p->pi_lock);
 	lockdep_assert_held(&rq->lock);
+#ifdef CONFIG_SCHED_DEBUG
+	SCHED_WARN_ON((ctx->flags & (SCA_CHECK | SCA_CPUSET)) &&
+		      cpumask_empty(ctx->new_mask));
+	SCHED_WARN_ON(ctx->user_mask && !(ctx->flags & SCA_CHECK));
+	SCHED_WARN_ON((ctx->flags & SCA_MIGRATE_ENABLE) &&
+		      ctx->new_mask != &p->cpus_allowed);
+#endif
 
 	queued = task_on_rq_queued(p);
 	running = task_current(rq, p);
@@ -2394,6 +2405,10 @@ static int affine_move_task(struct rq *rq, struct task_struct *p, struct rq_flag
 			p->migration_pending = &my_pending;
 		} else {
 			pending = p->migration_pending;
+#ifdef CONFIG_SCHED_DEBUG
+			SCHED_WARN_ON(pending->arg.task != p);
+			SCHED_WARN_ON(!refcount_read(&pending->refs));
+#endif
 			refcount_inc(&pending->refs);
 			/*
 			 * Affinity has changed, but we've already installed a
