@@ -531,13 +531,12 @@ static u64 notrace bpf_prog_start_time(void)
 
 static void notrace inc_misses_counter(struct bpf_prog *prog)
 {
-	struct bpf_prog_stats *stats;
-	unsigned int flags;
+	struct bpf_prog_stats *stats = get_cpu_ptr(prog->stats);
+	unsigned long flags = u64_stats_update_begin_irqsave(&stats->syncp);
 
-	stats = this_cpu_ptr(prog->stats);
-	flags = u64_stats_update_begin_irqsave(&stats->syncp);
 	stats->misses++;
 	u64_stats_update_end_irqrestore(&stats->syncp, flags);
+	put_cpu_ptr(stats);
 }
 
 /* The logic is similar to BPF_PROG_RUN, but with an explicit
@@ -568,23 +567,14 @@ u64 notrace __bpf_prog_enter(struct bpf_prog *prog)
 static void notrace update_prog_stats(struct bpf_prog *prog,
 				      u64 start)
 {
-	struct bpf_prog_stats *stats;
-
 	if (static_branch_unlikely(&bpf_stats_enabled_key) &&
 	    /* static_key could be enabled in __bpf_prog_enter*
 	     * and disabled in __bpf_prog_exit*.
 	     * And vice versa.
 	     * Hence check that 'start' is valid.
 	     */
-	    start > NO_START_TIME) {
-		unsigned long flags;
-
-		stats = this_cpu_ptr(prog->stats);
-		flags = u64_stats_update_begin_irqsave(&stats->syncp);
-		stats->cnt++;
-		stats->nsecs += sched_clock() - start;
-		u64_stats_update_end_irqrestore(&stats->syncp, flags);
-	}
+	    start > NO_START_TIME)
+		bpf_prog_update_stats(prog, start);
 }
 
 void notrace __bpf_prog_exit(struct bpf_prog *prog, u64 start)
