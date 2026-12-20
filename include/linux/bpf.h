@@ -1173,8 +1173,11 @@ int bpf_prog_array_copy(struct bpf_prog_array *old_array,
 			if (!set_cg_storage) {			\
 				_ret &= func(_prog, ctx);	\
 			} else {				\
-				if (unlikely(bpf_cgroup_storage_set(_item->cgroup_storage)))	\
-					break;			\
+				if (unlikely(bpf_cgroup_storage_set(		\
+						_item->cgroup_storage))) {	\
+					_ret = 0;			\
+					break;				\
+				}					\
 				_ret &= func(_prog, ctx);	\
 				bpf_cgroup_storage_unset();	\
 			}				\
@@ -1225,8 +1228,11 @@ _out:							\
 		_array = rcu_dereference(array);			\
 		_item = &_array->items[0];				\
 		while ((_prog = READ_ONCE(_item->prog))) {		\
-			if (unlikely(bpf_cgroup_storage_set(_item->cgroup_storage)))	\
-				break;					\
+			if (unlikely(bpf_cgroup_storage_set(		\
+					_item->cgroup_storage))) {	\
+				_ret = 0;			\
+				break;				\
+			}					\
 			func_ret = func(_prog, ctx);			\
 			_ret &= (func_ret & 1);				\
 			*(ret_flags) |= (func_ret >> 1);			\
