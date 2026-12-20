@@ -1743,14 +1743,27 @@ static struct task_struct *pick_highest_pushable_task(struct rq *rq, int cpu)
 {
 	struct plist_head *head = &rq->rt.pushable_tasks;
 	struct task_struct *p;
+	bool checked = false;
 
 	if (!has_pushable_tasks(rq))
 		return NULL;
 
 	plist_for_each_entry(p, head, pushable_tasks) {
-		if (pick_rt_task(rq, p, cpu) &&
-		    (!is_migration_disabled(p) || can_push_current(rq)))
-			return p;
+		if (pick_rt_task(rq, p, cpu)) {
+			int dest;
+
+			if (!is_migration_disabled(p))
+				return p;
+
+			/* All pinned candidates share the same blocker. */
+			if (!checked && can_push_current(rq) &&
+			    rq->curr->sched_class == &rt_sched_class) {
+				checked = true;
+				dest = find_lowest_rq(rq->curr);
+				if (dest >= 0 && dest != rq->cpu)
+					return p;
+			}
+		}
 	}
 
 	return NULL;

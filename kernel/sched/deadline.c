@@ -1939,7 +1939,8 @@ static int pick_dl_task(struct rq *rq, struct task_struct *p, int cpu)
 static struct task_struct *pick_earliest_pushable_dl_task(struct rq *rq, int cpu)
 {
 	struct rb_node *next_node = rq->dl.pushable_dl_tasks_root.rb_leftmost;
-	struct task_struct *p = NULL;
+	struct task_struct *p;
+	bool checked = false;
 
 	if (!has_pushable_dl_tasks(rq))
 		return NULL;
@@ -1948,9 +1949,21 @@ next_node:
 	if (next_node) {
 		p = rb_entry(next_node, struct task_struct, pushable_dl_tasks);
 
-		if (pick_dl_task(rq, p, cpu) &&
-		    (!is_migration_disabled(p) || can_push_current(rq)))
-			return p;
+		if (pick_dl_task(rq, p, cpu)) {
+			int dest;
+
+			if (!is_migration_disabled(p))
+				return p;
+
+			/* All pinned candidates share the same blocker. */
+			if (!checked && can_push_current(rq) &&
+			    rq->curr->sched_class == &dl_sched_class) {
+				checked = true;
+				dest = find_later_rq(rq->curr);
+				if (dest >= 0 && dest != rq->cpu)
+					return p;
+			}
+		}
 
 		next_node = rb_next(next_node);
 		goto next_node;
