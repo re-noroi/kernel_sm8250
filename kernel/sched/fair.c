@@ -110,9 +110,19 @@ int __weak arch_asym_cpu_priority(int cpu)
 /*
  * The margin used when comparing utilization with CPU capacity.
  *
- * (default: ~20%)
+ * A misfit task is only noticed at a tick, so it has to be flagged one tick
+ * before it saturates its CPU. PELT is capacity invariant, so an always-running
+ * task saturates any CPU after the same time. With EAS, accumulate_sum() ramps
+ * util linearly: after t us, the util is (t << 10) / (PELT_MIN_DIVIDER +
+ * t % 1024), saturating at PELT_MIN_DIVIDER rounded up to whole 1024 us
+ * periods. The threshold is the util reached one tick before that, scaled by
+ * the CPU's capacity: 867/1024 (~15% margin) at HZ=300, 862 at HZ=250 and
+ * 998 at HZ=1000.
  */
-#define fits_capacity(cap, max)	((cap) * 1280 < (max) * 1024)
+#define FITS_RAMP_US	(DIV_ROUND_UP(PELT_MIN_DIVIDER, 1024) * 1024 - TICK_USEC)
+#define FITS_RAMP_UTIL	((FITS_RAMP_US << SCHED_CAPACITY_SHIFT) / \
+			 (PELT_MIN_DIVIDER + FITS_RAMP_US % 1024))
+#define fits_capacity(cap, max)	((cap) < (max) * FITS_RAMP_UTIL / SCHED_CAPACITY_SCALE)
 
 #endif
 
