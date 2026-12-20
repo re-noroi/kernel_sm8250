@@ -5,6 +5,7 @@
  */
 
 #include <linux/irq.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/slab.h>
@@ -3619,40 +3620,43 @@ done:
 }
 EXPORT_SYMBOL(swrm_wcd_notify);
 
-/*
- * swrm_pm_cmpxchg:
- *      Check old state and exchange with pm new state
- *      if old state matches with current state
- *
- * @swrm: pointer to wcd core resource
- * @o: pm old state
- * @n: pm new state
- *
- * Returns old state
- */
-static enum swrm_pm_state swrm_pm_cmpxchg(
-				struct swr_mstr_ctrl *swrm,
-				enum swrm_pm_state o,
-				enum swrm_pm_state n)
+static bool swrm_pm_ready(struct swr_mstr_ctrl *swrm, enum swrm_pm_state target)
 {
-	enum swrm_pm_state old;
+	enum swrm_pm_state state = READ_ONCE(swrm->pm_state);
 
-	if (!swrm)
-		return o;
+	return state == SWRM_PM_SLEEPABLE ||
+		(target == SWRM_PM_AWAKE && state == SWRM_PM_AWAKE);
+}
 
-	mutex_lock(&swrm->pm_lock);
-	old = swrm->pm_state;
-	if (old == o)
-		swrm->pm_state = n;
-	mutex_unlock(&swrm->pm_lock);
+/* Called and returned with pm_lock held, including on timeout. */
+static bool swrm_wait_pm_locked(struct swr_mstr_ctrl *swrm,
+				enum swrm_pm_state target, unsigned int timeout_ms)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(timeout_ms);
 
-	return old;
+	lockdep_assert_held(&swrm->pm_lock);
+	while (!swrm_pm_ready(swrm, target)) {
+		long remaining = deadline - jiffies;
+
+		if (remaining <= 0)
+			return false;
+
+		/* Another waiter can claim the state before we relock. */
+		mutex_unlock(&swrm->pm_lock);
+		remaining = wait_event_timeout(swrm->pm_wq,
+					       swrm_pm_ready(swrm, target),
+					       remaining);
+		mutex_lock(&swrm->pm_lock);
+		if (!remaining)
+			return false;
+	}
+
+	WRITE_ONCE(swrm->pm_state, target);
+	return true;
 }
 
 static bool swrm_lock_sleep(struct swr_mstr_ctrl *swrm)
 {
-	enum swrm_pm_state os;
-
 	/*
 	 * swrm_{lock/unlock}_sleep will be called by swr irq handler
 	 * and slave wake up requests..
@@ -3667,22 +3671,16 @@ static bool swrm_lock_sleep(struct swr_mstr_ctrl *swrm)
 					  msm_cpuidle_get_deep_idle_latency());
 		pm_stay_awake(swrm->dev);
 	}
-	mutex_unlock(&swrm->pm_lock);
-
-	if (!wait_event_timeout(swrm->pm_wq,
-				((os =  swrm_pm_cmpxchg(swrm,
-				  SWRM_PM_SLEEPABLE,
-				  SWRM_PM_AWAKE)) ==
-					SWRM_PM_SLEEPABLE ||
-					(os == SWRM_PM_AWAKE)),
-					msecs_to_jiffies(
-					SWRM_SYSTEM_RESUME_TIMEOUT_MS))) {
+	if (!swrm_wait_pm_locked(swrm, SWRM_PM_AWAKE,
+				 SWRM_SYSTEM_RESUME_TIMEOUT_MS)) {
 		dev_err(swrm->dev, "%s: system didn't resume within %dms, s %d, w %d\n",
 			__func__, SWRM_SYSTEM_RESUME_TIMEOUT_MS, swrm->pm_state,
 				swrm->wlock_holders);
+		mutex_unlock(&swrm->pm_lock);
 		swrm_unlock_sleep(swrm);
 		return false;
 	}
+	mutex_unlock(&swrm->pm_lock);
 	wake_up_all(&swrm->pm_wq);
 	return true;
 }
@@ -3698,7 +3696,7 @@ static void swrm_unlock_sleep(struct swr_mstr_ctrl *swrm)
 		 * swrm_PM_ASLEEP, don't overwrite
 		 */
 		if (likely(swrm->pm_state == SWRM_PM_AWAKE))
-			swrm->pm_state = SWRM_PM_SLEEPABLE;
+			WRITE_ONCE(swrm->pm_state, SWRM_PM_SLEEPABLE);
 		pm_qos_update_request(&swrm->pm_qos_req,
 				  PM_QOS_DEFAULT_VALUE);
 		pm_relax(swrm->dev);
@@ -3722,33 +3720,21 @@ static int swrm_suspend(struct device *dev)
 		dev_dbg(swrm->dev, "%s: suspending system, state %d, wlock %d\n",
 			 __func__, swrm->pm_state,
 			swrm->wlock_holders);
-		swrm->pm_state = SWRM_PM_ASLEEP;
+		WRITE_ONCE(swrm->pm_state, SWRM_PM_ASLEEP);
 	} else if (swrm->pm_state == SWRM_PM_AWAKE) {
-		/*
-		 * unlock to wait for pm_state == SWRM_PM_SLEEPABLE
-		 * then set to SWRM_PM_ASLEEP
-		 */
 		dev_dbg(swrm->dev, "%s: waiting to suspend system, state %d, wlock %d\n",
 			 __func__, swrm->pm_state,
 			 swrm->wlock_holders);
-		mutex_unlock(&swrm->pm_lock);
-		if (!(wait_event_timeout(swrm->pm_wq, swrm_pm_cmpxchg(
-					 swrm, SWRM_PM_SLEEPABLE,
-						 SWRM_PM_ASLEEP) ==
-						   SWRM_PM_SLEEPABLE,
-						   msecs_to_jiffies(
-						   SWRM_SYS_SUSPEND_WAIT)))) {
+		if (!swrm_wait_pm_locked(swrm, SWRM_PM_ASLEEP,
+					 SWRM_SYS_SUSPEND_WAIT)) {
 			dev_dbg(swrm->dev, "%s: suspend failed state %d, wlock %d\n",
 				 __func__, swrm->pm_state,
 				 swrm->wlock_holders);
+			mutex_unlock(&swrm->pm_lock);
 			return -EBUSY;
-		} else {
-			dev_dbg(swrm->dev,
-				"%s: done, state %d, wlock %d\n",
-				__func__, swrm->pm_state,
-				swrm->wlock_holders);
 		}
-		mutex_lock(&swrm->pm_lock);
+		dev_dbg(swrm->dev, "%s: done, state %d, wlock %d\n",
+			__func__, swrm->pm_state, swrm->wlock_holders);
 	} else if (swrm->pm_state == SWRM_PM_ASLEEP) {
 		dev_dbg(swrm->dev, "%s: system is already suspended, state %d, wlock %d\n",
 			__func__, swrm->pm_state,
@@ -3809,7 +3795,7 @@ static int swrm_resume(struct device *dev)
 			"%s: resuming system, state %d, wlock %d\n",
 			__func__, swrm->pm_state,
 			swrm->wlock_holders);
-		swrm->pm_state = SWRM_PM_SLEEPABLE;
+		WRITE_ONCE(swrm->pm_state, SWRM_PM_SLEEPABLE);
 	} else {
 		dev_dbg(swrm->dev, "%s: system is already awake, state %d wlock %d\n",
 			__func__, swrm->pm_state,
