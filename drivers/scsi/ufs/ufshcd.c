@@ -656,24 +656,43 @@ static void ufshcd_add_tm_upiu_trace(struct ufs_hba *hba, unsigned int tag,
 
 #define UFSHCD_MAX_CMD_LOGGING	200
 
-#ifdef CONFIG_TRACEPOINTS
-static inline void ufshcd_add_command_trace(struct ufs_hba *hba,
-			struct ufshcd_cmd_log_entry *entry)
+static void __ufshcd_cmd_log(struct ufs_hba *hba, char *str, char *cmd_type,
+			     unsigned int tag, u8 cmd_id, u8 idn, u8 lun,
+			     sector_t lba, int transfer_len)
 {
-	if (trace_ufshcd_command_enabled()) {
+	struct ufshcd_cmd_log *log = &hba->cmd_log;
+	bool trace = trace_ufshcd_command_enabled();
+	u32 doorbell;
+
+	if (!trace && !log->entries)
+		return;
+
+	doorbell = ufshcd_readl(hba, REG_UTP_TRANSFER_REQ_DOOR_BELL);
+	if (IS_ENABLED(CONFIG_SCSI_UFSHCD_CMD_LOGGING) && log->entries) {
+		struct ufshcd_cmd_log_entry *entry = &log->entries[log->pos];
+
+		entry->lun = lun;
+		entry->str = str;
+		entry->cmd_type = cmd_type;
+		entry->cmd_id = cmd_id;
+		entry->lba = lba;
+		entry->transfer_len = transfer_len;
+		entry->idn = idn;
+		entry->doorbell = doorbell;
+		entry->tag = tag;
+		entry->tstamp = ktime_get();
+		entry->outstanding_reqs = hba->outstanding_reqs;
+		entry->seq_num = log->seq_num++;
+		log->pos = (log->pos + 1) % UFSHCD_MAX_CMD_LOGGING;
+	}
+
+	if (trace) {
 		u32 intr = ufshcd_readl(hba, REG_INTERRUPT_STATUS);
 
-		trace_ufshcd_command(dev_name(hba->dev), entry->str, entry->tag,
-				     entry->doorbell, entry->transfer_len, intr,
-				     entry->lba, entry->cmd_id);
+		trace_ufshcd_command(dev_name(hba->dev), str, tag, doorbell,
+				     transfer_len, intr, lba, cmd_id);
 	}
 }
-#else
-static inline void ufshcd_add_command_trace(struct ufs_hba *hba,
-			struct ufshcd_cmd_log_entry *entry)
-{
-}
-#endif
 
 #ifdef CONFIG_SCSI_UFSHCD_CMD_LOGGING
 static void ufshcd_cmd_log_init(struct ufs_hba *hba)
@@ -752,7 +771,6 @@ static void ufshcd_print_cmd_log(struct ufs_hba *hba)
 }
 #endif
 
-#ifdef CONFIG_TRACEPOINTS
 static inline void ufshcd_cond_add_cmd_trace(struct ufs_hba *hba,
 					unsigned int tag, const char *str)
 {
@@ -764,11 +782,15 @@ static inline void ufshcd_cond_add_cmd_trace(struct ufs_hba *hba,
 	struct scsi_cmnd *cmd = lrbp->cmd;
 	int transfer_len = 0;
 
-	if (cmd) { /* data phase exists */
-		/* trace UPIU also */
 #ifdef CONFIG_SCSI_UFSHCD_CMD_LOGGING
+	if (cmd)
 		ufshcd_add_cmd_upiu_trace(hba, tag, str);
+#else
+	if (!trace_ufshcd_command_enabled())
+		return;
 #endif
+
+	if (cmd) { /* data phase exists */
 		opcode = cmd->cmnd[0];
 		if ((opcode == READ_10) || (opcode == WRITE_10)) {
 			/*
@@ -800,12 +822,6 @@ static inline void ufshcd_cond_add_cmd_trace(struct ufs_hba *hba,
 	__ufshcd_cmd_log(hba, (char *) str, cmd_type, tag, cmd_id, idn,
 			 lrbp->lun, lba, transfer_len);
 }
-#else
-static inline void ufshcd_cond_add_cmd_trace(struct ufs_hba *hba,
-					unsigned int tag, const char *str)
-{
-}
-#endif
 
 static void ufshcd_print_clk_freqs(struct ufs_hba *hba)
 {
