@@ -1988,7 +1988,6 @@ struct set_affinity_pending {
 static struct rq *move_affinity_task(struct rq *rq, struct rq_flags *rf,
 				     struct task_struct *p, int cpu)
 {
-	update_rq_clock(rq);
 	if (!is_cpu_allowed(p, cpu))
 		cpu = select_fallback_rq(rq->cpu, p);
 	if (cpu == rq->cpu)
@@ -2029,8 +2028,10 @@ static void queue_migration_stop(int cpu, struct set_affinity_pending *pending)
 		/* A sleeper will be placed by its next wakeup. */
 		if (task_running(rq, p) || READ_ONCE(p->state) == TASK_WAKING)
 			pending->result = -EAGAIN;
-		else if (task_on_rq_queued(p))
+		else if (task_on_rq_queued(p)) {
+			update_rq_clock(rq);
 			rq = move_affinity_task(rq, &rf, p, pending->arg.dest_cpu);
+		}
 done:
 		p->migration_pending = NULL;
 		task_rq_unlock(rq, p, &rf);
@@ -2088,6 +2089,7 @@ static int migration_cpu_stop(void *data)
 
 		if (task_on_rq_queued(p)) {
 			if (pending) {
+				update_rq_clock(rq);
 				rq = move_affinity_task(rq, &rf, p, arg->dest_cpu);
 			} else if (arg->dest_cpu != rq->cpu &&
 				   is_cpu_allowed(p, arg->dest_cpu)) {
@@ -2440,7 +2442,7 @@ static int affine_move_task(struct rq *rq, struct task_struct *p, struct rq_flag
 	} else {
 		if (!is_migration_disabled(p)) {
 			if (task_on_rq_queued(p))
-				rq = move_queued_task(rq, rf, p, dest_cpu);
+				rq = move_affinity_task(rq, rf, p, dest_cpu);
 
 			if (!pending->stop_pending) {
 				p->migration_pending = NULL;
@@ -2988,7 +2990,7 @@ static int select_fallback_rq(int cpu, struct task_struct *p)
 		for_each_cpu(dest_cpu, nodemask) {
 			if (!cpu_active(dest_cpu))
 				continue;
-			if (cpumask_test_cpu(dest_cpu, p->cpus_ptr))
+			if (is_cpu_allowed(p, dest_cpu))
 				return dest_cpu;
 		}
 	}
