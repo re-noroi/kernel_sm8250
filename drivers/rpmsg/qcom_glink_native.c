@@ -326,6 +326,11 @@ static void qcom_glink_channel_release(struct kref *ref)
 	/* cancel pending rx_done work */
 	kthread_cancel_work_sync(&channel->intent_work);
 
+	if (channel->buf) {
+		kfree(channel->buf->data);
+		kfree(channel->buf);
+	}
+
 	spin_lock_irqsave(&channel->intent_lock, flags);
 	/* Free all non-reuse intents pending rx_done work */
 	list_for_each_entry_safe(intent, tmp, &channel->done_intents, node) {
