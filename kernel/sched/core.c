@@ -7082,16 +7082,22 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 #endif
 	ac.new_mask = new_mask;
 	retval = __set_cpus_allowed_ptr(p, &ac);
-	while (!retval) {
-		cpuset_cpus_allowed(p, cpus_allowed);
-		if (cpumask_subset(new_mask, cpus_allowed))
-			break;
+	if (retval)
+		goto out_free_new_mask;
 
-		/* A concurrent setter may already have replaced our request. */
-		cpumask_copy(new_mask, cpus_allowed);
+	cpuset_cpus_allowed(p, cpus_allowed);
+	if (!cpumask_subset(new_mask, cpus_allowed)) {
+		/*
+		 * A cpuset change invalidated the mask. Reconcile placement
+		 * with the latest saved request, not a stale caller's mask.
+		 * Successful recovery does not satisfy the original request.
+		 */
+		ac.new_mask = cpus_allowed;
 		ac.user_mask = NULL;
 		ac.flags |= SCA_CPUSET;
 		retval = __set_cpus_allowed_ptr(p, &ac);
+		if (!retval)
+			retval = -EINVAL;
 	}
 out_free_new_mask:
 	free_cpumask_var(new_mask);
