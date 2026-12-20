@@ -250,13 +250,13 @@ extern void __cant_sleep(const char *file, int line, int preempt_offset);
  * that memory allocation. Other blocking calls like wait_event() pose similar
  * issues.
  */
-# define non_block_start() (current->non_block_count++)
+void non_block_start(void);
 /**
  * non_block_end - annotate the end of section where sleeping is prohibited
  *
  * Closes a section opened by non_block_start().
  */
-# define non_block_end() WARN_ON(current->non_block_count-- == 0)
+void non_block_end(void);
 #else
   static inline void ___might_sleep(const char *file, int line,
 				   int preempt_offset) { }

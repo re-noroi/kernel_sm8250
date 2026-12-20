@@ -8421,6 +8421,19 @@ void __init sched_init(void)
 }
 
 #ifdef CONFIG_DEBUG_ATOMIC_SLEEP
+/* SRCU inline readers can be included before task_struct is defined. */
+void non_block_start(void)
+{
+	current->non_block_count++;
+}
+EXPORT_SYMBOL(non_block_start);
+
+void non_block_end(void)
+{
+	WARN_ON(current->non_block_count-- == 0);
+}
+EXPORT_SYMBOL(non_block_end);
+
 static inline int preempt_count_equals(int preempt_offset)
 {
 	int nested = preempt_count() + rcu_preempt_depth();
