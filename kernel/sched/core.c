@@ -2536,11 +2536,11 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 #endif
 
 	if (!(flags & SCA_MIGRATE_ENABLE)) {
-		/* A rejected stopper may have installed the mask but not moved p. */
+		/* Equal masks can still have an outstanding or rejected move. */
 		unchanged = cpumask_equal(&p->cpus_allowed, new_mask);
-		if (unchanged && (p->migration_pending ||
-				  cpumask_test_cpu(task_cpu(p), new_mask) ||
-				  (!task_on_rq_queued(p) &&
+		if (unchanged && (cpumask_test_cpu(task_cpu(p), new_mask) ||
+				  (!p->migration_pending && !is_migration_disabled(p) &&
+				   !task_on_rq_queued(p) &&
 				   READ_ONCE(p->state) != TASK_WAKING))) {
 			save_user_cpus(p, user_mask);
 			goto out;
