@@ -760,8 +760,12 @@ static int32_t cam_cci_set_clk_param(struct cci_device *cci_dev,
 		CAM_DBG(CAM_CCI, "Master: %d, curr_freq: %d", master,
 			i2c_freq_mode);
 		spin_lock(&cci_master->freq_cnt_lock);
-		if (cci_master->freq_ref_cnt == 0)
+		if (cci_master->freq_ref_cnt == 0) {
+			/* No active users; the mutex excludes new ones. */
+			spin_unlock(&cci_master->freq_cnt_lock);
 			down(&cci_master->master_sem);
+			spin_lock(&cci_master->freq_cnt_lock);
+		}
 		cci_master->freq_ref_cnt++;
 		spin_unlock(&cci_master->freq_cnt_lock);
 		mutex_unlock(&cci_master->mutex);
