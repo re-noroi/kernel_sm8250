@@ -1886,7 +1886,7 @@ static struct rq *find_lock_lowest_rq(struct task_struct *task, struct rq *rq)
 			if (unlikely(task_rq(task) != rq ||
 				     !cpumask_test_cpu(lowest_rq->cpu, &task->cpus_allowed) ||
 				     task_running(rq, task) ||
-				     !rt_task(task) ||
+				     task->sched_class != &rt_sched_class ||
 				     is_migration_disabled(task) ||
 				     !task_on_rq_queued(task))) {
 
