@@ -3310,6 +3310,7 @@ int wake_up_state(struct task_struct *p, unsigned int state)
  */
 static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 {
+	p->cpus_ptr = &p->cpus_allowed;
 	p->on_rq			= 0;
 	p->iowait_cpu			= -1;
 

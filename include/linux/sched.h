@@ -804,6 +804,7 @@ struct task_struct {
 	unsigned int			policy;
 	unsigned long			max_allowed_capacity;
 	int				nr_cpus_allowed;
+	const struct cpumask		*cpus_ptr;
 	cpumask_t			cpus_allowed;
 	cpumask_t			cpus_requested;
 
