@@ -652,7 +652,7 @@ static int uas_queuecommand_lck(struct scsi_cmnd *cmnd,
 	BUILD_BUG_ON(sizeof(struct uas_cmd_info) > sizeof(struct scsi_pointer));
 
 	/* Re-check scsi_block_requests now that we've the host-lock */
-	if (cmnd->device->host->host_self_blocked)
+	if (data_race(cmnd->device->host->host_self_blocked))
 		return SCSI_MLQUEUE_DEVICE_BUSY;
 
 	if ((devinfo->flags & US_FL_NO_ATA_1X) &&

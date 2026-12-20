@@ -636,7 +636,7 @@ struct Scsi_Host {
 	 * Host has requested that no further requests come through for the
 	 * time being.
 	 */
-	unsigned host_self_blocked:1;
+	unsigned int host_self_blocked;
     
 	/*
 	 * Host uses correct SCSI ordering not PC ordering. The bit is
