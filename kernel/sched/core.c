@@ -4064,6 +4064,15 @@ void sched_cgroup_fork(struct task_struct *p)
 {
 	unsigned long flags;
 
+#ifdef CONFIG_SMP
+	/* Inherit one affinity update, never a temporary migration pin. */
+	raw_spin_lock_irqsave(&current->pi_lock, flags);
+	cpumask_copy(&p->cpus_allowed, &current->cpus_allowed);
+	cpumask_copy(&p->cpus_requested, &current->cpus_requested);
+	p->nr_cpus_allowed = current->nr_cpus_allowed;
+	raw_spin_unlock_irqrestore(&current->pi_lock, flags);
+#endif
+
 	/*
 	 * Because we're not yet on the pid-hash, p->pi_lock isn't strictly
 	 * required yet, but lockdep gets upset if rules are violated.

@@ -1533,9 +1533,8 @@ static void cpuset_cancel_attach(struct cgroup_taskset *tset)
 }
 
 /*
- * Protected by cpuset_mutex.  cpus_attach is used only by cpuset_attach()
- * but we can't allocate it dynamically there.  Define it global and
- * allocate from cpuset_init().
+ * Shared by attach and fork under cpuset_mutex. Allocate at init since
+ * neither callback can report an allocation failure.
  */
 static cpumask_var_t cpus_attach;
 
@@ -2176,7 +2175,18 @@ static void cpuset_fork(struct task_struct *task)
 	if (task_css_is_root(task, cpuset_cgrp_id))
 		return;
 
-	set_cpus_allowed_ptr(task, &current->cpus_allowed);
+	/*
+	 * A mismatch may indicate a cpuset update before the child was
+	 * linked. Never install the parent's live mask: either task may
+	 * already have a newer user request. Recheck under cpuset_mutex.
+	 */
+	if (data_race(!cpumask_equal(&task->cpus_allowed,
+				     &current->cpus_allowed))) {
+		mutex_lock(&cpuset_mutex);
+		cpuset_cpus_allowed(task, cpus_attach);
+		set_cpus_allowed_cpuset(task, cpus_attach);
+		mutex_unlock(&cpuset_mutex);
+	}
 	task->mems_allowed = current->mems_allowed;
 }
 
