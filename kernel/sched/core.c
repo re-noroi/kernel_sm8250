@@ -2002,6 +2002,19 @@ static struct rq *__migrate_task(struct rq *rq, struct rq_flags *rf,
 	return rq;
 }
 
+/* The chosen destination can go offline while the stopper is pending. */
+static struct rq *move_affinity_task(struct rq *rq, struct rq_flags *rf,
+				     struct task_struct *p, int cpu)
+{
+	if (!is_cpu_allowed(p, cpu))
+		cpu = select_fallback_rq(rq->cpu, p);
+	if (cpu == rq->cpu)
+		return rq;
+
+	update_rq_clock(rq);
+	return move_queued_task(rq, rf, p, cpu);
+}
+
 static int migration_cpu_stop(void *data);
 
 /* stop_pending protects the stack-backed request until we hand it off. */
@@ -2022,16 +2035,21 @@ static void queue_migration_stop(int cpu, struct set_affinity_pending *pending)
 		}
 
 		pending->stop_pending = false;
-		if (is_migration_disabled(p)) {
-			/* The outermost migrate_enable() will retry. */
+		if (cpumask_test_cpu(cpu, &p->cpus_allowed))
+			goto done;
+
+		/* Only a switched-out pin guarantees a future restore. */
+		if (p->cpus_ptr != &p->cpus_allowed) {
 			task_rq_unlock(rq, p, &rf);
 			return;
 		}
 
-		/* Sleeping tasks will be placed by their next wakeup. */
-		if ((task_on_rq_queued(p) || READ_ONCE(p->state) == TASK_WAKING) &&
-		    !cpumask_test_cpu(cpu, &p->cpus_allowed))
+		/* A sleeper will be placed by its next wakeup. */
+		if (task_running(rq, p) || READ_ONCE(p->state) == TASK_WAKING)
 			pending->result = -EAGAIN;
+		else if (task_on_rq_queued(p))
+			rq = move_affinity_task(rq, &rf, p, pending->arg.dest_cpu);
+done:
 		p->migration_pending = NULL;
 		task_rq_unlock(rq, p, &rf);
 		complete_all(&pending->done);
@@ -2087,14 +2105,13 @@ static int migration_cpu_stop(void *data)
 		}
 
 		if (task_on_rq_queued(p)) {
-			int cpu = arg->dest_cpu;
-
-			/* The chosen CPU may have gone offline before the stop. */
-			if (pending && !is_cpu_allowed(p, cpu))
-				cpu = select_fallback_rq(rq->cpu, p);
-			update_rq_clock(rq);
-			if (cpu != rq->cpu)
-				rq = __migrate_task(rq, &rf, p, cpu);
+			if (pending) {
+				rq = move_affinity_task(rq, &rf, p, arg->dest_cpu);
+			} else {
+				update_rq_clock(rq);
+				if (arg->dest_cpu != rq->cpu)
+					rq = __migrate_task(rq, &rf, p, arg->dest_cpu);
+			}
 		} else {
 			p->wake_cpu = arg->dest_cpu;
 		}
@@ -2110,8 +2127,8 @@ static int migration_cpu_stop(void *data)
 
 		/*
 		 * The task moved before the stopper got to run. We're holding
-		 * ->pi_lock, so the allowed mask is stable - if it got
-		 * somewhere allowed, we're done.
+		 * ->pi_lock, so the requested mask is stable. A new temporary
+		 * pin on the destination does not satisfy an affinity request.
 		 */
 		if (cpumask_test_cpu(task_cpu(p), &p->cpus_allowed)) {
 			p->migration_pending = NULL;
@@ -2490,6 +2507,7 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 	struct rq_flags rf;
 	struct rq *rq;
 	int ret = 0;
+	bool unchanged = false;
 
 	rq = task_rq_lock(p, &rf);
 	update_rq_clock(rq);
@@ -2518,7 +2536,12 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 	}
 
 	if (!(flags & SCA_MIGRATE_ENABLE)) {
-		if (cpumask_equal(&p->cpus_allowed, new_mask))
+		/* A rejected stopper may have installed the mask but not moved p. */
+		unchanged = cpumask_equal(&p->cpus_allowed, new_mask);
+		if (unchanged && (p->migration_pending ||
+				  cpumask_test_cpu(task_cpu(p), new_mask) ||
+				  (!task_on_rq_queued(p) &&
+				   READ_ONCE(p->state) != TASK_WAKING)))
 			goto out;
 
 		if (WARN_ON_ONCE(p == current &&
@@ -2540,7 +2563,8 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 		goto out;
 	}
 
-	__do_set_cpus_allowed(p, new_mask, flags);
+	if (!unchanged)
+		__do_set_cpus_allowed(p, new_mask, flags);
 	if (unlikely(dest_cpu >= nr_cpu_ids)) {
 		/*
 		 * The last requested CPU went offline while we were pinned.
