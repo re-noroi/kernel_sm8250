@@ -48,6 +48,8 @@
 #include <linux/sched/deadline.h>
 #include <linux/sched/nohz.h>
 #include <linux/sched/debug.h>
+#include <linux/sched/isolation.h>
+#include <linux/smp.h>
 #include <linux/timer.h>
 #include <linux/freezer.h>
 #include <linux/compat.h>
@@ -66,6 +68,17 @@
 #define HRTIMER_ACTIVE_HARD	((1U << MASK_SHIFT) - 1)
 #define HRTIMER_ACTIVE_SOFT	(HRTIMER_ACTIVE_HARD << MASK_SHIFT)
 #define HRTIMER_ACTIVE_ALL	(HRTIMER_ACTIVE_SOFT | HRTIMER_ACTIVE_HARD)
+
+static void retrigger_next_event(void *arg);
+
+/* Serialized by the destination base lock; repeated kicks can coalesce. */
+static DEFINE_PER_CPU(call_single_data_t, hrtimer_retrigger) =
+	CSD_INIT(retrigger_next_event, NULL);
+
+static inline bool hrtimer_base_is_online(struct hrtimer_cpu_base *base)
+{
+	return !IS_ENABLED(CONFIG_HOTPLUG_CPU) || likely(base->online);
+}
 
 /*
  * The timer bases:
@@ -181,28 +194,36 @@ struct hrtimer_clock_base *lock_hrtimer_base(const struct hrtimer *timer,
 	}
 }
 
-/*
- * We do not migrate the timer when it is expiring before the next
- * event on the target cpu. When high resolution is enabled, we cannot
- * reprogram the target cpu hardware and we would cause it to fire
- * late. To keep it simple, we handle the high resolution enabled and
- * disabled case similar.
- *
- * Called with cpu_base->lock of target cpu held.
- */
-static int
-hrtimer_check_target(struct hrtimer *timer, struct hrtimer_clock_base *new_base)
+/* Prefer a local reprogram over a late remote event, unless we are offline. */
+static bool hrtimer_suitable_target(struct hrtimer *timer,
+				    struct hrtimer_clock_base *new_base,
+				    struct hrtimer_cpu_base *local)
 {
 	ktime_t expires;
 
+	if (new_base->cpu_base == local || !hrtimer_base_is_online(local))
+		return true;
+
 	expires = ktime_sub(hrtimer_get_expires(timer), new_base->offset);
-	return expires < new_base->cpu_base->expires_next;
+	return expires >= new_base->cpu_base->expires_next;
+}
+
+static int hrtimer_migration_target(void)
+{
+	int cpu = cpumask_any_and(cpu_online_mask, housekeeping_cpumask(HK_TYPE_TIMER));
+
+	/* This tree does not prevent offlining the last timer housekeeper. */
+	return cpu < nr_cpu_ids ? cpu : cpumask_first(cpu_online_mask);
 }
 
 static inline
 struct hrtimer_cpu_base *get_target_base(struct hrtimer_cpu_base *base,
 					 int pinned)
 {
+	/* Even pinned bandwidth timers must survive their CPU going away. */
+	if (!hrtimer_base_is_online(base))
+		return &per_cpu(hrtimer_bases, hrtimer_migration_target());
+
 #if defined(CONFIG_SMP) && defined(CONFIG_NO_HZ_COMMON)
 	if (static_branch_likely(&timers_migration_enabled) && !pinned)
 		return &per_cpu(hrtimer_bases, get_nohz_timer_target());
@@ -253,8 +274,7 @@ again:
 		raw_spin_unlock(&base->cpu_base->lock);
 		raw_spin_lock(&new_base->cpu_base->lock);
 
-		if (new_cpu_base != this_cpu_base &&
-		    hrtimer_check_target(timer, new_base)) {
+		if (!hrtimer_suitable_target(timer, new_base, this_cpu_base)) {
 			raw_spin_unlock(&new_base->cpu_base->lock);
 			raw_spin_lock(&base->cpu_base->lock);
 			new_cpu_base = this_cpu_base;
@@ -262,12 +282,9 @@ again:
 			goto again;
 		}
 		timer->base = new_base;
-	} else {
-		if (new_cpu_base != this_cpu_base &&
-		    hrtimer_check_target(timer, new_base)) {
-			new_cpu_base = this_cpu_base;
-			goto again;
-		}
+	} else if (!hrtimer_suitable_target(timer, new_base, this_cpu_base)) {
+		new_cpu_base = this_cpu_base;
+		goto again;
 	}
 	return new_base;
 }
@@ -795,7 +812,8 @@ static void hrtimer_reprogram(struct hrtimer *timer, bool reprogram)
 		 * case softirq_expires_next needs to be updated on the
 		 * remote CPU. The soft hrtimer will not expire before the
 		 * first hard hrtimer on the remote CPU -
-		 * hrtimer_check_target() prevents this case.
+		 * hrtimer_suitable_target() prevents this for online callers.
+		 * Offline callers use an asynchronous reprogram instead.
 		 */
 		struct hrtimer_cpu_base *timer_cpu_base = base->cpu_base;
 
@@ -1094,6 +1112,7 @@ static int __hrtimer_start_range_ns(struct hrtimer *timer, ktime_t tim,
 				    u64 delta_ns, const enum hrtimer_mode mode,
 				    struct hrtimer_clock_base *base)
 {
+	struct hrtimer_cpu_base *local = this_cpu_ptr(&hrtimer_bases);
 	struct hrtimer_clock_base *new_base;
 	bool force_local, first;
 
@@ -1105,8 +1124,8 @@ static int __hrtimer_start_range_ns(struct hrtimer *timer, ktime_t tim,
 	 * and enforce reprogramming after it is queued no matter whether
 	 * it is the new first expiring timer again or not.
 	 */
-	force_local = base->cpu_base == this_cpu_ptr(&hrtimer_bases);
-	force_local &= base->cpu_base->next_timer == timer;
+	force_local = base->cpu_base == local && local->next_timer == timer &&
+		      hrtimer_base_is_online(local);
 
 	/*
 	 * Remove an active timer from the queue. In case it is not queued
@@ -1137,8 +1156,17 @@ static int __hrtimer_start_range_ns(struct hrtimer *timer, ktime_t tim,
 	}
 
 	first = enqueue_hrtimer(timer, new_base, mode);
-	if (!force_local)
-		return first;
+	if (!force_local) {
+		int cpu = new_base->cpu_base->cpu;
+
+		if (hrtimer_base_is_online(local))
+			return first;
+
+		/* The outgoing CPU cannot reprogram a remote clock event. */
+		if (first)
+			smp_call_function_single_async(cpu, &per_cpu(hrtimer_retrigger, cpu));
+		return 0;
+	}
 
 	/*
 	 * Timer was forced to stay on the current CPU to avoid
