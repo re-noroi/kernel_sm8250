@@ -654,7 +654,6 @@ static inline int __hrtimer_hres_active(struct hrtimer_cpu_base *cpu_base)
 		cpu_base->hres_active : 0;
 }
 
-
 /*
  * Reprogram the event source with checking both queues for the
  * next event
@@ -735,7 +734,6 @@ static inline int hrtimer_is_hres_enabled(void)
 	return hrtimer_hres_enabled;
 }
 
-
 /*
  * Switch to high resolution mode
  */
@@ -776,7 +774,6 @@ void clock_was_set_delayed(void)
 
 static inline int hrtimer_is_hres_enabled(void) { return 0; }
 static inline void hrtimer_switch_to_hres(void) { }
-
 
 #endif /* CONFIG_HIGH_RES_TIMERS */
 
@@ -1709,7 +1706,6 @@ retry:
 	pr_warn_once("hrtimer: interrupt took %llu ns\n", ktime_to_ns(delta));
 }
 
-
 #endif	/* !CONFIG_HIGH_RES_TIMERS */
 
 /*
@@ -1964,14 +1960,7 @@ static void migrate_hrtimer_list(struct hrtimer_clock_base *old_base,
 		 */
 		__remove_hrtimer(timer, old_base, HRTIMER_STATE_ENQUEUED, 0);
 		timer->base = new_base;
-		/*
-		 * Enqueue the timers on the new cpu. This does not
-		 * reprogram the event device in case the timer
-		 * expires before the earliest on this CPU, but we run
-		 * hrtimer_interrupt after we migrated everything to
-		 * sort out already expired timers and reprogram the
-		 * event device.
-		 */
+		/* The target reprograms its clock event once after the drain. */
 		enqueue_hrtimer(timer, new_base, HRTIMER_MODE_ABS);
 	}
 }

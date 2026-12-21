@@ -29,7 +29,7 @@ static inline void tick_cleanup_dead_cpu(int cpu) { }
 #endif /* !CONFIG_GENERIC_CLOCKEVENTS */
 
 #if defined(CONFIG_GENERIC_CLOCKEVENTS) && defined(CONFIG_HOTPLUG_CPU)
-extern int tick_cpu_dying(unsigned int cpu);
+int tick_cpu_dying(unsigned int cpu);
 #else
 #define tick_cpu_dying NULL
 #endif
