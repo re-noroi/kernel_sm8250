@@ -12,6 +12,7 @@
 #include <linux/moduleparam.h>
 #include <linux/oom.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/task.h>
 #include <linux/sizes.h>
 #include <linux/sort.h>
 #include <linux/vmpressure.h>
@@ -332,14 +333,19 @@ static void scan_and_kill(void)
 			__thaw_task(t);
 		rcu_read_unlock();
 
-		/* Allow the victim to run on any CPU. This won't schedule. */
-		set_cpus_allowed_ptr(vtsk, cpu_all_mask);
-
 		/* Store the number of anon pages to sort victims for reaping */
 		victim->size = get_mm_counter(mm, MM_ANONPAGES);
 
-		/* Finally release the victim's task lock acquired earlier */
+		get_task_struct(vtsk);
 		task_unlock(vtsk);
+	}
+
+	/* Affinity changes may sleep. Drop every victim lock first. */
+	for (i = 0; i < nr_to_kill; i++) {
+		struct task_struct *vtsk = victims[i].tsk;
+
+		set_cpus_allowed_ptr(vtsk, cpu_all_mask);
+		put_task_struct(vtsk);
 	}
 
 	/*
