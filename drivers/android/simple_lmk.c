@@ -90,6 +90,35 @@ static unsigned long get_reclaimable_pages(struct mm_struct *mm)
 	       get_mm_counter(mm, MM_SWAPENTS);
 }
 
+/* Called under RCU with tsk locked. We signal only one thread group. */
+static bool shared_victim_mm(struct task_struct *tsk)
+{
+	struct mm_struct *mm = tsk->mm;
+	struct task_struct *p;
+	int threads = 0;
+
+	if (tsk->vfork_done)
+		return true;
+	if (atomic_read(&mm->mm_users) == 1)
+		return false;
+
+	/* Ordinary threads account for all users in the common case. */
+	for_each_thread(tsk, p) {
+		if (READ_ONCE(p->mm) == mm)
+			threads++;
+	}
+	if (threads == atomic_read(&mm->mm_users))
+		return false;
+
+	/* Extra mmget() references need not belong to another process. */
+	for_each_process(p) {
+		if (!same_thread_group(tsk, p) && !(p->flags & PF_KTHREAD) &&
+		    process_shares_mm(p, mm))
+			return true;
+	}
+	return false;
+}
+
 static unsigned long find_victims(int *vindex)
 {
 	short i, min_adj = SHRT_MAX, max_adj = 0;
@@ -107,7 +136,7 @@ static unsigned long find_victims(int *vindex)
 		 */
 		sig = tsk->signal;
 		adj = READ_ONCE(sig->oom_score_adj);
-		if (adj < 0 ||
+		if (adj < 0 || tsk->flags & PF_KTHREAD ||
 		    sig->flags & (SIGNAL_GROUP_EXIT | SIGNAL_GROUP_COREDUMP) ||
 		    (thread_group_empty(tsk) && tsk->flags & PF_EXITING))
 			continue;
@@ -150,6 +179,10 @@ static unsigned long find_victims(int *vindex)
 			vtsk = find_lock_task_mm(tsk);
 			if (!vtsk)
 				continue;
+			if (shared_victim_mm(vtsk)) {
+				task_unlock(vtsk);
+				continue;
+			}
 
 			/* Store this potential victim away for later */
 			victims[*vindex].adj = i;
@@ -214,15 +247,17 @@ static int process_victims(int vlen)
 	return nr_to_kill;
 }
 
-/* Android can promote a process after we snapshot its bucket. */
+/* An app can be promoted or acquire another mm owner after selection. */
 static int revalidate_victims(int nr)
 {
 	int i, kept = 0;
 
+	rcu_read_lock();
 	for (i = 0; i < nr; i++) {
 		struct victim_info *v = &victims[i];
 
-		if (READ_ONCE(v->tsk->signal->oom_score_adj) < v->adj) {
+		if (shared_victim_mm(v->tsk) ||
+		    READ_ONCE(v->tsk->signal->oom_score_adj) < v->adj) {
 			task_unlock(v->tsk);
 			continue;
 		}
@@ -230,6 +265,7 @@ static int revalidate_victims(int nr)
 			victims[kept] = *v;
 		kept++;
 	}
+	rcu_read_unlock();
 	return kept;
 }
 
