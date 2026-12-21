@@ -208,12 +208,12 @@ static bool hrtimer_suitable_target(struct hrtimer *timer,
 	return expires >= new_base->cpu_base->expires_next;
 }
 
-static int hrtimer_migration_target(void)
+static int hrtimer_migration_target(const struct cpumask *mask)
 {
-	int cpu = cpumask_any_and(cpu_online_mask, housekeeping_cpumask(HK_TYPE_TIMER));
+	int cpu = cpumask_any_and(mask, housekeeping_cpumask(HK_TYPE_TIMER));
 
 	/* This tree does not prevent offlining the last timer housekeeper. */
-	return cpu < nr_cpu_ids ? cpu : cpumask_first(cpu_online_mask);
+	return cpu < nr_cpu_ids ? cpu : cpumask_first(mask);
 }
 
 static inline
@@ -222,7 +222,7 @@ struct hrtimer_cpu_base *get_target_base(struct hrtimer_cpu_base *base,
 {
 	/* Even pinned bandwidth timers must survive their CPU going away. */
 	if (!hrtimer_base_is_online(base))
-		return &per_cpu(hrtimer_bases, hrtimer_migration_target());
+		return &per_cpu(hrtimer_bases, hrtimer_migration_target(cpu_online_mask));
 
 #if defined(CONFIG_SMP) && defined(CONFIG_NO_HZ_COMMON)
 	if (static_branch_likely(&timers_migration_enabled) && !pinned)
@@ -1979,7 +1979,7 @@ static void migrate_hrtimer_list(struct hrtimer_clock_base *old_base,
 int hrtimers_cpu_dying(unsigned int dying_cpu)
 {
 	struct hrtimer_cpu_base *old_base, *new_base;
-	int i, ncpu = cpumask_first(cpu_active_mask);
+	int i, ncpu = hrtimer_migration_target(cpu_active_mask);
 
 	lockdep_assert_irqs_disabled();
 	old_base = this_cpu_ptr(&hrtimer_bases);
