@@ -365,6 +365,13 @@ int tick_broadcast_oneshot_control(enum tick_broadcast_state state)
 EXPORT_SYMBOL_GPL(tick_broadcast_oneshot_control);
 
 #ifdef CONFIG_HOTPLUG_CPU
+int tick_cpu_dying(unsigned int cpu)
+{
+	/* The scheduler tick must not migrate with ordinary hrtimers. */
+	tick_cancel_sched_timer(cpu);
+	return 0;
+}
+
 /*
  * Transfer the do_timer job away from a dying cpu.
  *
