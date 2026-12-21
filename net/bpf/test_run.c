@@ -4,6 +4,7 @@
  * modify it under the terms of version 2 of the GNU General Public
  * License as published by the Free Software Foundation.
  */
+#include <linux/bottom_half.h>
 #include <linux/bpf.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -16,12 +17,13 @@ static __always_inline u32 bpf_test_run_one(struct bpf_prog *prog, void *ctx,
 {
 	u32 ret;
 
-	preempt_disable();
+	/* Networking helpers share per-CPU scratch space with softirqs. */
+	local_bh_disable();
 	rcu_read_lock();
 	bpf_cgroup_storage_set(storage);
 	ret = BPF_PROG_RUN(prog, ctx);
 	rcu_read_unlock();
-	preempt_enable();
+	local_bh_enable();
 
 	return ret;
 }
