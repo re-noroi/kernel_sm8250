@@ -45,6 +45,7 @@ static __cacheline_aligned_in_smp DEFINE_RWLOCK(mm_free_lock);
 static unsigned long min_free_pages __read_mostly;
 static int nr_victims;
 static bool reclaim_active;
+static bool reap_ready;
 static atomic_t needs_reclaim = ATOMIC_INIT(0);
 static atomic_t needs_reap = ATOMIC_INIT(0);
 static atomic_t nr_killed = ATOMIC_INIT(0);
@@ -230,6 +231,7 @@ static void scan_and_kill(void)
 	 */
 	write_lock(&mm_free_lock);
 	nr_victims = 0;
+	reap_ready = false;
 	write_unlock(&mm_free_lock);
 
 	/* Populate the victims array with tasks sorted by adj and then size */
@@ -261,8 +263,8 @@ static void scan_and_kill(void)
 	}
 
 	/*
-	 * Store the final number of victims for simple_lmk_mm_freed() and the
-	 * reaper thread, and indicate that reclaim is active.
+	 * Account for early exits, but keep a previous batch's reaper out
+	 * until every victim has been marked and signalled.
 	 */
 	write_lock(&mm_free_lock);
 	nr_victims = nr_to_kill;
@@ -323,6 +325,7 @@ static void scan_and_kill(void)
 	 */
 	write_lock(&mm_free_lock);
 	sort(victims, nr_to_kill, sizeof(*victims), victim_cmp, victim_swap);
+	reap_ready = true;
 	atomic_set(&needs_reap, 1);
 	write_unlock(&mm_free_lock);
 	wake_up(&reaper_waitq);
@@ -364,6 +367,11 @@ static struct mm_struct *next_reap_victim(void)
 
 	/* Take a write lock so no victim's mm can be freed while scanning */
 	write_lock(&mm_free_lock);
+	if (!reap_ready) {
+		write_unlock(&mm_free_lock);
+		return NULL;
+	}
+
 	for (i = 0; i < nr_victims; i++, mm = NULL) {
 		/* Check if this victim is alive and hasn't been reaped yet */
 		mm = victims[i].mm;
