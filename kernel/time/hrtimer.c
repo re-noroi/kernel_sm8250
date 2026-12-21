@@ -1962,7 +1962,6 @@ int hrtimers_dead_cpu(unsigned int scpu)
 	int i;
 
 	BUG_ON(cpu_online(scpu));
-	tick_cancel_sched_timer(scpu);
 
 	/*
 	 * this BH disable ensures that raise_softirq_irqoff() does
