@@ -43,6 +43,13 @@ static ssize_t default_write_file(struct file *file, const char __user *buf,
 	return count;
 }
 
+#ifdef CONFIG_ANDROID_TRACE_MARKER_STUB
+static const struct file_operations trace_marker_stub_fops = {
+	.open	= stream_open,
+	.write	= default_write_file,
+};
+#endif
+
 static const struct file_operations tracefs_file_operations = {
 	.read =		default_read_file,
 	.write =	default_write_file,
@@ -354,7 +361,14 @@ static const struct super_operations tracefs_super_operations = {
 
 static int trace_fill_super(struct super_block *sb, void *data, int silent)
 {
-	static const struct tree_descr trace_files[] = {{""}};
+	static const struct tree_descr trace_files[] = {
+#ifdef CONFIG_ANDROID_TRACE_MARKER_STUB
+		/* simple_fill_super() reserves inode 1 for the root. */
+		[2] = { "trace_marker", &trace_marker_stub_fops, 0220 },
+		{ "trace_marker_raw", &trace_marker_stub_fops, 0220 },
+#endif
+		{ "" }
+	};
 	struct tracefs_fs_info *fsi;
 	int err;
 
