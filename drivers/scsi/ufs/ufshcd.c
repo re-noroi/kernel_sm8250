@@ -4050,27 +4050,21 @@ static int ufshcd_compose_dev_cmd(struct ufs_hba *hba,
 	return ufshcd_comp_devman_upiu(hba, lrbp);
 }
 
-static int
-ufshcd_clear_cmd(struct ufs_hba *hba, int tag)
+static int ufshcd_wait_for_cmd_clear(struct ufs_hba *hba, int tag)
 {
-	int err = 0;
-	unsigned long flags;
-	u32 mask = 1 << tag;
+	return ufshcd_wait_for_register(hba, REG_UTP_TRANSFER_REQ_DOOR_BELL,
+					BIT(tag), 0, 1000, 1000, true);
+}
 
-	/* clear outstanding transaction before retry */
+static int ufshcd_clear_cmd(struct ufs_hba *hba, int tag)
+{
+	unsigned long flags;
+
 	ufs_spin_lock_irqsave(hba->host->host_lock, flags);
 	ufshcd_utrl_clear(hba, tag);
 	ufs_spin_unlock_irqrestore(hba->host->host_lock, flags);
 
-	/*
-	 * wait for for h/w to clear corresponding bit in door-bell.
-	 * max. wait is 1 sec.
-	 */
-	err = ufshcd_wait_for_register(hba,
-			REG_UTP_TRANSFER_REQ_DOOR_BELL,
-			mask, ~mask, 1000, 1000, true);
-
-	return err;
+	return ufshcd_wait_for_cmd_clear(hba, tag);
 }
 
 static int
@@ -8108,15 +8102,20 @@ static int ufshcd_eh_device_reset_handler(struct scsi_cmnd *cmd)
 		goto out;
 	}
 
-	/* clear the commands that were pending for corresponding LUN */
-	for_each_set_bit(pos, &hba->outstanding_reqs, hba->nutrs) {
-		if (hba->lrb[pos].lun == lun) {
-			err = ufshcd_clear_cmd(hba, pos);
-			if (err)
-				break;
-		}
-	}
+	/* Keep tag selection and the clear write serialized with completion. */
 	ufs_spin_lock_irqsave(host->host_lock, flags);
+	for_each_set_bit(pos, &hba->outstanding_reqs, hba->nutrs) {
+		/* Device management requests also use zero in the LUN field. */
+		if (!hba->lrb[pos].cmd || hba->lrb[pos].lun != lun)
+			continue;
+
+		ufshcd_utrl_clear(hba, pos);
+		ufs_spin_unlock_irqrestore(host->host_lock, flags);
+		err = ufshcd_wait_for_cmd_clear(hba, pos);
+		ufs_spin_lock_irqsave(host->host_lock, flags);
+		if (err)
+			break;
+	}
 	ufshcd_transfer_req_compl(hba);
 	ufs_spin_unlock_irqrestore(host->host_lock, flags);
 
