@@ -681,6 +681,9 @@ static int ufs_qcom_link_startup_post_change(struct ufs_hba *hba)
 	if (err)
 		goto out;
 
+	if (!tx_lanes || tx_lanes > UFS_QCOM_LIMIT_NUM_LANES_TX)
+		return -EINVAL;
+
 	err = ufs_qcom_phy_set_tx_lane_enable(phy, tx_lanes);
 	if (err) {
 		dev_err(hba->dev, "%s: ufs_qcom_phy_set_tx_lane_enable failed\n",
