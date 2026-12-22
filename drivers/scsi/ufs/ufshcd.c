@@ -5695,6 +5695,7 @@ static void ufshcd_init_pwr_info(struct ufs_hba *hba)
 static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 {
 	struct ufs_pa_layer_attr *pwr_info = &hba->max_pwr_info.info;
+	int ret;
 
 	if (hba->max_pwr_info.is_valid)
 		return 0;
@@ -5704,10 +5705,14 @@ static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 	pwr_info->hs_rate = PA_HS_MODE_B;
 
 	/* Get the connected lane count */
-	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDRXDATALANES),
-			&pwr_info->lane_rx);
-	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
-			&pwr_info->lane_tx);
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDRXDATALANES),
+			     &pwr_info->lane_rx);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
+			     &pwr_info->lane_tx);
+	if (ret)
+		return ret;
 
 	if (!pwr_info->lane_rx || !pwr_info->lane_tx ||
 	    pwr_info->lane_rx > UFS_MAX_LANES ||
@@ -6127,14 +6132,16 @@ static int ufshcd_hba_enable(struct ufs_hba *hba)
 }
 static int ufshcd_disable_tx_lcc(struct ufs_hba *hba, bool peer)
 {
-	int tx_lanes, i, err = 0;
+	u32 tx_lanes, i;
+	int err;
 
-	if (!peer)
-		ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
-			       &tx_lanes);
-	else
-		ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
-				    &tx_lanes);
+	err = ufshcd_dme_get_attr(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
+				  &tx_lanes, peer);
+	if (err)
+		return err;
+	if (!tx_lanes || tx_lanes > UFS_MAX_LANES)
+		return -EINVAL;
+
 	for (i = 0; i < tx_lanes; i++) {
 		if (!peer)
 			err = ufshcd_dme_set(hba,
