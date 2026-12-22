@@ -252,7 +252,7 @@ enum class_stat_type {
 };
 
 struct zs_size_stat {
-	atomic_long_t objs[NR_CLASS_STAT_TYPES];
+	unsigned long objs[NR_CLASS_STAT_TYPES];
 };
 
 #ifdef CONFIG_ZSMALLOC_STAT
@@ -685,21 +685,28 @@ static struct size_class *lookup_size_class(struct zs_pool *pool, size_t size)
 	return pool->size_class[get_size_class_index(size + ZS_HANDLE_SIZE)];
 }
 
+/* Writers hold class->lock, but zs_shrinker_count() samples without it. */
 static inline void class_stat_add(struct size_class *class, int type,
 				  unsigned long cnt)
 {
-	atomic_long_add(cnt, &class->stats.objs[type]);
+	unsigned long *stat = &class->stats.objs[type];
+
+	lockdep_assert_held(&class->lock);
+	WRITE_ONCE(*stat, READ_ONCE(*stat) + cnt);
 }
 
 static inline void class_stat_sub(struct size_class *class, int type,
 				  unsigned long cnt)
 {
-	atomic_long_sub(cnt, &class->stats.objs[type]);
+	unsigned long *stat = &class->stats.objs[type];
+
+	lockdep_assert_held(&class->lock);
+	WRITE_ONCE(*stat, READ_ONCE(*stat) - cnt);
 }
 
 static inline unsigned long class_stat_read(struct size_class *class, int type)
 {
-	return atomic_long_read(&class->stats.objs[type]);
+	return READ_ONCE(class->stats.objs[type]);
 }
 
 #ifdef CONFIG_ZSMALLOC_STAT
