@@ -51,6 +51,7 @@ struct statfs;
 struct statfs64;
 struct statx;
 struct __sysctl_args;
+struct clone_args;
 struct sysinfo;
 struct timespec;
 struct timeval;
@@ -1026,6 +1027,7 @@ asmlinkage long sys_uselib(const char __user *library);
 asmlinkage long sys_sysctl(struct __sysctl_args __user *args);
 asmlinkage long sys_sysfs(int option,
 				unsigned long arg1, unsigned long arg2);
+asmlinkage long sys_clone3(struct clone_args __user *uargs, size_t size);
 asmlinkage long sys_fork(void);
 
 /* obsolete: kernel/time/time.c */
