@@ -90,6 +90,7 @@ extern int get_unused_fd_flags(unsigned flags);
 extern void put_unused_fd(unsigned int fd);
 
 extern void fd_install(unsigned int fd, struct file *file);
+int receive_fd(struct file *file, unsigned int o_flags);
 
 extern void flush_delayed_fput(void);
 extern void flush_delayed_fput_wait(void);
