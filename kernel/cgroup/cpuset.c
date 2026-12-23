@@ -53,6 +53,7 @@
 #include <linux/spinlock.h>
 #include <linux/stat.h>
 #include <linux/string.h>
+#include <linux/task_work.h>
 #include <linux/time.h>
 #include <linux/time64.h>
 #include <linux/backing-dev.h>
@@ -1479,7 +1480,24 @@ static int fmeter_getrate(struct fmeter *fmp)
 
 static struct cpuset *cpuset_attach_old_cs;
 
-/* Called by cgroups to determine if a cpuset is usable; cpuset_mutex held */
+static int cpuset_can_attach_check(struct cpuset *cs)
+{
+	/* In v2 an empty configured mask inherits from an ancestor. */
+	if (cpumask_empty(cs->effective_cpus) ||
+	    (!is_in_v2_mode() && nodes_empty(cs->mems_allowed)))
+		return -ENOSPC;
+	return 0;
+}
+
+static int cpuset_can_attach_task(struct cpuset *cs, struct task_struct *task)
+{
+	int ret = task_can_attach(task, cs->effective_cpus);
+
+	if (ret)
+		return ret;
+	return security_task_setscheduler(task);
+}
+
 static int cpuset_can_attach(struct cgroup_taskset *tset)
 {
 	struct cgroup_subsys_state *css;
@@ -1493,17 +1511,12 @@ static int cpuset_can_attach(struct cgroup_taskset *tset)
 
 	mutex_lock(&cpuset_mutex);
 
-	/* allow moving tasks into an empty cpuset if on default hierarchy */
-	ret = -ENOSPC;
-	if (!is_in_v2_mode() &&
-	    (cpumask_empty(cs->cpus_allowed) || nodes_empty(cs->mems_allowed)))
+	ret = cpuset_can_attach_check(cs);
+	if (ret)
 		goto out_unlock;
 
 	cgroup_taskset_for_each(task, css, tset) {
-		ret = task_can_attach(task, cs->effective_cpus);
-		if (ret)
-			goto out_unlock;
-		ret = security_task_setscheduler(task);
+		ret = cpuset_can_attach_task(cs, task);
 		if (ret)
 			goto out_unlock;
 	}
@@ -1513,22 +1526,25 @@ static int cpuset_can_attach(struct cgroup_taskset *tset)
 	 * changes which zero cpus/mems_allowed.
 	 */
 	cs->attach_in_progress++;
-	ret = 0;
 out_unlock:
 	mutex_unlock(&cpuset_mutex);
 	return ret;
 }
 
+static void cpuset_finish_attach(struct cpuset *cs)
+{
+	lockdep_assert_held(&cpuset_mutex);
+	if (!--cs->attach_in_progress)
+		wake_up(&cpuset_attach_wq);
+}
+
 static void cpuset_cancel_attach(struct cgroup_taskset *tset)
 {
 	struct cgroup_subsys_state *css;
-	struct cpuset *cs;
 
 	cgroup_taskset_first(tset, &css);
-	cs = css_cs(css);
-
 	mutex_lock(&cpuset_mutex);
-	css_cs(css)->attach_in_progress--;
+	cpuset_finish_attach(css_cs(css));
 	mutex_unlock(&cpuset_mutex);
 }
 
@@ -1537,11 +1553,47 @@ static void cpuset_cancel_attach(struct cgroup_taskset *tset)
  * neither callback can report an allocation failure.
  */
 static cpumask_var_t cpus_attach;
+static nodemask_t cpuset_attach_nodemask_to;
+
+static void cpuset_prepare_attach(struct cpuset *cs)
+{
+	lockdep_assert_held(&cpuset_mutex);
+	if (cs == &top_cpuset)
+		cpumask_copy(cpus_attach, cpu_possible_mask);
+	else
+		guarantee_online_cpus(cs, cpus_attach);
+	guarantee_online_mems(cs, &cpuset_attach_nodemask_to);
+}
+
+static void cpuset_attach_task(struct cpuset *cs, struct task_struct *task)
+{
+	WARN_ON_ONCE(set_cpus_allowed_cpuset(task, cpus_attach));
+	cpuset_change_task_nodemask(task, &cpuset_attach_nodemask_to);
+	cpuset_update_task_spread_flag(cs, task);
+}
+
+static bool cpuset_attach_mm(struct cpuset *cs, struct cpuset *oldcs,
+			     struct task_struct *leader)
+{
+	struct mm_struct *mm = get_task_mm(leader);
+
+	if (!mm)
+		return false;
+
+	mpol_rebind_mm(mm, &cs->effective_mems);
+	if (!is_memory_migrate(cs)) {
+		mmput(mm);
+		return false;
+	}
+
+	/* Hotplug may have already emptied the source's mems_allowed. */
+	cpuset_migrate_mm(mm, &oldcs->old_mems_allowed,
+			  &cpuset_attach_nodemask_to);
+	return true;
+}
 
 static void cpuset_attach(struct cgroup_taskset *tset)
 {
-	/* static buf protected by cpuset_mutex */
-	static nodemask_t cpuset_attach_nodemask_to;
 	struct task_struct *task;
 	struct task_struct *leader;
 	struct cgroup_subsys_state *css;
@@ -1551,65 +1603,24 @@ static void cpuset_attach(struct cgroup_taskset *tset)
 	cgroup_taskset_first(tset, &css);
 	cs = css_cs(css);
 
-	mutex_lock(&cpuset_mutex);
-
-	/*
-	 * It should hold cpus lock because a cpu offline event can
-	 * cause set_cpus_allowed_ptr() failed.
-	 */
+	/* Keep CPUs online until all task affinities have been applied. */
 	get_online_cpus();
-	/* prepare for attach */
-	if (cs == &top_cpuset)
-		cpumask_copy(cpus_attach, cpu_possible_mask);
-	else
-		guarantee_online_cpus(cs, cpus_attach);
-
-	guarantee_online_mems(cs, &cpuset_attach_nodemask_to);
-
-	cgroup_taskset_for_each(task, css, tset) {
-		/*
-		 * can_attach beforehand should guarantee that this doesn't
-		 * fail.  TODO: have a better way to handle failure here
-		 */
-		WARN_ON_ONCE(set_cpus_allowed_cpuset(task, cpus_attach));
-
-		cpuset_change_task_nodemask(task, &cpuset_attach_nodemask_to);
-		cpuset_update_task_spread_flag(cs, task);
-	}
-       put_online_cpus();
+	mutex_lock(&cpuset_mutex);
+	cpuset_prepare_attach(cs);
+	cgroup_taskset_for_each(task, css, tset)
+		cpuset_attach_task(cs, task);
+	put_online_cpus();
 
 	/*
 	 * Change mm for all threadgroup leaders. This is expensive and may
 	 * sleep and should be moved outside migration path proper.
 	 */
 	cpuset_attach_nodemask_to = cs->effective_mems;
-	cgroup_taskset_for_each_leader(leader, css, tset) {
-		struct mm_struct *mm = get_task_mm(leader);
-
-		if (mm) {
-			mpol_rebind_mm(mm, &cpuset_attach_nodemask_to);
-
-			/*
-			 * old_mems_allowed is the same with mems_allowed
-			 * here, except if this task is being moved
-			 * automatically due to hotplug.  In that case
-			 * @mems_allowed has been updated and is empty, so
-			 * @old_mems_allowed is the right nodesets that we
-			 * migrate mm from.
-			 */
-			if (is_memory_migrate(cs))
-				cpuset_migrate_mm(mm, &oldcs->old_mems_allowed,
-						  &cpuset_attach_nodemask_to);
-			else
-				mmput(mm);
-		}
-	}
+	cgroup_taskset_for_each_leader(leader, css, tset)
+		cpuset_attach_mm(cs, oldcs, leader);
 
 	cs->old_mems_allowed = cpuset_attach_nodemask_to;
-
-	cs->attach_in_progress--;
-	if (!cs->attach_in_progress)
-		wake_up(&cpuset_attach_wq);
+	cpuset_finish_attach(cs);
 
 	mutex_unlock(&cpuset_mutex);
 }
@@ -2165,14 +2176,100 @@ static void cpuset_bind(struct cgroup_subsys_state *root_css)
 	mutex_unlock(&cpuset_mutex);
 }
 
-/*
- * Make sure the new task conform to the current state of its parent,
- * which could have been changed by cpuset just after it inherits the
- * state from the parent and before it sits on the cgroup's task list.
- */
+/* A different cgroup may still share the parent's cpuset. */
+static bool cpuset_fork_same_cs(struct cpuset *cs)
+{
+	bool same_cs;
+
+	rcu_read_lock();
+	same_cs = cs == task_cs(current);
+	rcu_read_unlock();
+	return same_cs;
+}
+
+static int cpuset_can_fork(struct task_struct *task, struct css_set *cset)
+{
+	struct cpuset *cs = css_cs(cset->subsys[cpuset_cgrp_id]);
+	int ret;
+
+	if (cpuset_fork_same_cs(cs))
+		return 0;
+
+	lockdep_assert_held(&cgroup_mutex);
+	mutex_lock(&cpuset_mutex);
+	ret = cpuset_can_attach_check(cs);
+	if (!ret)
+		ret = cpuset_can_attach_task(cs, task);
+	if (!ret)
+		cs->attach_in_progress++;
+	mutex_unlock(&cpuset_mutex);
+	return ret;
+}
+
+static void cpuset_cancel_fork(struct task_struct *task, struct css_set *cset)
+{
+	struct cpuset *cs = css_cs(cset->subsys[cpuset_cgrp_id]);
+
+	if (cpuset_fork_same_cs(cs))
+		return;
+
+	mutex_lock(&cpuset_mutex);
+	cpuset_finish_attach(cs);
+	mutex_unlock(&cpuset_mutex);
+}
+
+static void cpuset_fork_flush_mm(struct callback_head *work)
+{
+	cpuset_post_attach();
+	kfree(work);
+}
+
+static void cpuset_fork_attach(struct cpuset *cs, struct cpuset *oldcs,
+			       struct task_struct *task)
+{
+	struct callback_head *work;
+	bool migrate = false;
+
+	lockdep_assert_held(&cgroup_mutex);
+	get_online_cpus();
+	mutex_lock(&cpuset_mutex);
+	cpuset_prepare_attach(cs);
+	cpuset_attach_task(cs, task);
+	put_online_cpus();
+
+	if (task == task->group_leader)
+		migrate = cpuset_attach_mm(cs, oldcs, task);
+	cs->old_mems_allowed = cpuset_attach_nodemask_to;
+	cpuset_finish_attach(cs);
+	mutex_unlock(&cpuset_mutex);
+
+	/* Fork has no ->post_attach(); flush outside the cgroup locks. */
+	if (!migrate)
+		return;
+	work = kmalloc(sizeof(*work), GFP_KERNEL);
+	if (!work)
+		return;
+	init_task_work(work, cpuset_fork_flush_mm);
+	if (task_work_add(current, work, true))
+		kfree(work);
+}
+
 static void cpuset_fork(struct task_struct *task)
 {
-	if (task_css_is_root(task, cpuset_cgrp_id))
+	struct cpuset *cs, *oldcs;
+	unsigned int seq;
+
+	rcu_read_lock();
+	cs = task_cs(task);
+	oldcs = task_cs(current);
+	rcu_read_unlock();
+
+	if (cs != oldcs) {
+		cpuset_fork_attach(cs, oldcs, task);
+		return;
+	}
+
+	if (cs == &top_cpuset)
 		return;
 
 	/*
@@ -2187,7 +2284,12 @@ static void cpuset_fork(struct task_struct *task)
 		set_cpus_allowed_cpuset(task, cpus_attach);
 		mutex_unlock(&cpuset_mutex);
 	}
-	task->mems_allowed = current->mems_allowed;
+
+	/* A concurrent cpuset.mems write can tear the parent's nodemask. */
+	do {
+		seq = read_mems_allowed_begin();
+		task->mems_allowed = current->mems_allowed;
+	} while (read_mems_allowed_retry(seq));
 }
 
 struct cgroup_subsys cpuset_cgrp_subsys = {
@@ -2200,6 +2302,8 @@ struct cgroup_subsys cpuset_cgrp_subsys = {
 	.attach		= cpuset_attach,
 	.post_attach	= cpuset_post_attach,
 	.bind		= cpuset_bind,
+	.can_fork	= cpuset_can_fork,
+	.cancel_fork	= cpuset_cancel_fork,
 	.fork		= cpuset_fork,
 	.legacy_cftypes	= files,
 	.early_init	= true,
