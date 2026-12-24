@@ -56,7 +56,12 @@ bpf_prog_run_array_cg(const struct cgroup_bpf *cgrp,
 			*(ret_flags) |= (func_ret >> 1);
 			func_ret &= 1;
 		}
-		if (!func_ret && !IS_ERR_VALUE((long)run_ctx.retval))
+		/* Legacy Android getsockopt programs reject with EPERM even
+		 * when the native handler already failed. Treat an unchanged
+		 * native error as inherited, but keep a different BPF errno.
+		 */
+		if (!func_ret && (run_ctx.retval == retval ||
+				  !IS_ERR_VALUE((long)run_ctx.retval)))
 			run_ctx.retval = -EPERM;
 		item++;
 	}
