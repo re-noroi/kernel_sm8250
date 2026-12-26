@@ -32,7 +32,7 @@
 #include <linux/cpumask.h>
 #include <uapi/linux/sched/types.h>
 #ifdef CONFIG_QCOM_INITIAL_LOGBUF
-#include <linux/kallsyms.h>
+#include <linux/printk.h>
 #include <linux/math64.h>
 #endif
 
@@ -61,11 +61,6 @@ typedef int (*compare_t) (const void *lhs, const void *rhs);
 
 #ifdef CONFIG_QCOM_INITIAL_LOGBUF
 #define LOGBUF_TIMEOUT		100000U
-
-static struct delayed_work log_buf_work;
-static char *init_log_buf;
-static unsigned int *log_buf_size;
-static dma_addr_t log_buf_paddr;
 #endif
 
 static struct msm_watchdog_data *wdog_data;
@@ -123,6 +118,10 @@ struct msm_watchdog_data {
 	struct irq_info ipi_counts[NR_IPI];
 	unsigned int tot_irq_count[NR_CPUS];
 	atomic_t irq_counts_running;
+#ifdef CONFIG_QCOM_INITIAL_LOGBUF
+	struct delayed_work log_buf_work;
+	struct md_region log_region;
+#endif
 };
 
 /*
@@ -680,14 +679,22 @@ static struct notifier_block wdog_cpu_pm_nb = {
 };
 
 #ifdef CONFIG_QCOM_INITIAL_LOGBUF
-static void log_buf_remove(void)
+static void log_buf_remove(struct msm_watchdog_data *wdog_dd)
 {
-	flush_delayed_work(&log_buf_work);
-	dma_free_coherent(wdog_data->dev, *log_buf_size,
-			  init_log_buf, log_buf_paddr);
+	struct md_region *region = &wdog_dd->log_region;
+
+	cancel_delayed_work_sync(&wdog_dd->log_buf_work);
+	if (!region->virt_addr)
+		return;
+	if (msm_minidump_remove_region(region)) {
+		dev_err(wdog_dd->dev, "KBOOT_LOG still registered, retaining buffer\n");
+		return;
+	}
+	dma_free_coherent(wdog_dd->dev, region->size,
+			  (void *)(uintptr_t)region->virt_addr, region->phys_addr);
 }
 #else
-static void log_buf_remove(void) { return; }
+static void log_buf_remove(struct msm_watchdog_data *wdog_dd) { }
 #endif
 
 static int msm_watchdog_remove(struct platform_device *pdev)
@@ -710,7 +717,7 @@ static int msm_watchdog_remove(struct platform_device *pdev)
 	del_timer_sync(&wdog_dd->pet_timer);
 	kthread_stop(wdog_dd->watchdog_task);
 	flush_work(&wdog_dd->irq_counts_work);
-	log_buf_remove();
+	log_buf_remove(wdog_dd);
 	kfree(wdog_dd);
 	return 0;
 }
@@ -793,62 +800,54 @@ static int init_watchdog_sysfs(struct msm_watchdog_data *wdog_dd)
 }
 
 #ifdef CONFIG_QCOM_INITIAL_LOGBUF
-static void minidump_reg_init_log_buf(void)
-{
-	struct md_region md_entry;
-
-	/* Register init_log_buf info to minidump table */
-	strlcpy(md_entry.name, "KBOOT_LOG", sizeof(md_entry.name));
-	md_entry.virt_addr = (uintptr_t)init_log_buf;
-	md_entry.phys_addr = log_buf_paddr;
-	md_entry.size = *log_buf_size;
-	md_entry.id = MINIDUMP_DEFAULT_ID;
-	if (msm_minidump_add_region(&md_entry) < 0)
-		pr_err("Failed to add init_log_buf in Minidump\n");
-}
-
 static void log_buf_work_fn(struct work_struct *work)
 {
-	char **addr = NULL;
+	struct msm_watchdog_data *wdog_dd = container_of(to_delayed_work(work),
+					struct msm_watchdog_data, log_buf_work);
+	struct md_region region = {
+		.name = "KBOOT_LOG",
+		.id = MINIDUMP_DEFAULT_ID,
+	};
+	dma_addr_t dma;
+	char *addr, *buf;
+	u32 len;
 
-	addr = (char **)kallsyms_lookup_name("log_buf");
-	if (!addr) {
-		dev_err(wdog_data->dev, "log_buf symbol not found\n");
-		goto out;
+	/* Minidump may not have initialized yet at watchdog probe time. */
+	if (!msm_minidump_enabled())
+		return;
+	addr = log_buf_addr_get();
+	len = log_buf_len_get();
+	if (!addr || !len)
+		return;
+
+	buf = dma_alloc_coherent(wdog_dd->dev, len, &dma, GFP_KERNEL);
+	if (!buf)
+		return;
+
+	memcpy(buf, addr, len);
+	region.virt_addr = (uintptr_t)buf;
+	region.phys_addr = dma;
+	region.size = len;
+	if (msm_minidump_add_region(&region) < 0) {
+		dev_err(wdog_dd->dev, "Failed to register KBOOT_LOG\n");
+		dma_free_coherent(wdog_dd->dev, len, buf, dma);
+		return;
 	}
-
-	log_buf_size = (unsigned int *)kallsyms_lookup_name("log_buf_len");
-	if (!log_buf_size) {
-		dev_err(wdog_data->dev, "log_buf_len symbol not found\n");
-		goto out;
-	}
-
-	init_log_buf = dma_alloc_coherent(wdog_data->dev, *log_buf_size,
-					  &log_buf_paddr, GFP_KERNEL);
-	if (!init_log_buf) {
-		dev_err(wdog_data->dev, "log_buf dma_alloc_coherent failed\n");
-		goto out;
-	}
-
-	minidump_reg_init_log_buf();
-	memcpy(init_log_buf, *addr, (size_t)(*log_buf_size));
+	wdog_dd->log_region = region;
 	pr_info("boot log copy done\n");
-out:
-	return;
 }
 
-static void log_buf_init(void)
+static void log_buf_init(struct msm_watchdog_data *wdog_dd)
 {
-	/* keep granularity of milli seconds */
-	unsigned int curr_time_msec = div_u64(sched_clock(), NSEC_PER_MSEC);
-	unsigned int timeout_msec = LOGBUF_TIMEOUT - curr_time_msec;
+	u64 now = div_u64(sched_clock(), NSEC_PER_MSEC);
+	unsigned int delay = now < LOGBUF_TIMEOUT ? LOGBUF_TIMEOUT - now : 0;
 
-	INIT_DELAYED_WORK(&log_buf_work, log_buf_work_fn);
-	queue_delayed_work(system_unbound_wq, &log_buf_work,
-			   msecs_to_jiffies(timeout_msec));
+	INIT_DELAYED_WORK(&wdog_dd->log_buf_work, log_buf_work_fn);
+	queue_delayed_work(system_unbound_wq, &wdog_dd->log_buf_work,
+			   msecs_to_jiffies(delay));
 }
 #else
-static void log_buf_init(void)  { return; }
+static void log_buf_init(struct msm_watchdog_data *wdog_dd) { }
 #endif
 
 static void init_watchdog_data(struct msm_watchdog_data *wdog_dd)
@@ -1041,7 +1040,7 @@ static int msm_watchdog_probe(struct platform_device *pdev)
 	}
 	init_watchdog_data(wdog_dd);
 
-	log_buf_init();
+	log_buf_init(wdog_dd);
 
 	/* Add wdog info to minidump table */
 	strlcpy(md_entry.name, "KWDOGDATA", sizeof(md_entry.name));
