@@ -618,11 +618,10 @@ config QCOM_WATCHDOG_V2
 
 config QCOM_INITIAL_LOGBUF
 	bool "QCOM save initial log_buf"
-	depends on QCOM_WATCHDOG_V2
+	depends on QCOM_WATCHDOG_V2 && QCOM_MINIDUMP && PRINTK
 	help
-	  This enables to keep copy of initial log_buf at 100 second from
-	  bootup.It can help in debugging issues which are manifestation of
-	  failure during initial bootup.
+	  Save a copy of the kernel log buffer in the Qualcomm minidump
+	  about 100 seconds after boot to help diagnose early boot failures.
 
 config QCOM_FORCE_WDOG_BITE_ON_PANIC
 	bool "QCOM force watchdog bite"
