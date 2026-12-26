@@ -447,8 +447,9 @@ static void mdm_get_restart_reason(struct work_struct *work)
 	} while (++ntries < SFR_MAX_RETRIES);
 	if (ntries == SFR_MAX_RETRIES) {
 		esoc_mdm_log("restart reason not obtained. err: %d\n", ret);
-		dev_dbg(dev, "%s: Error retrieving restart reason: %d\n",
-						__func__, ret);
+		dev_warn_ratelimited(dev,
+				     "SFR retrieval failed after %d attempts: %d\n",
+				     ntries, ret);
 	} else {
 		strlcpy(last_modem_sfr_reason, sfr_buf, MAX_SSR_REASON_LEN);
 		pr_err("modem subsystem failure reason: %s.\n", last_modem_sfr_reason);

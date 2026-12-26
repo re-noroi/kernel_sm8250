@@ -215,7 +215,13 @@ EXPORT_SYMBOL(esoc_clink_unregister_ssr);
 
 int esoc_clink_request_ssr(struct esoc_clink *esoc_clink)
 {
-	subsystem_restart_dev(esoc_clink->subsys_dev);
+	int ret;
+
+	ret = subsystem_restart_dev(esoc_clink->subsys_dev);
+	if (ret)
+		dev_err_ratelimited(&esoc_clink->dev,
+				    "subsystem_restart_dev(%s) returned %d\n",
+				    esoc_clink->subsys.name, ret);
 	return 0;
 }
 EXPORT_SYMBOL(esoc_clink_request_ssr);

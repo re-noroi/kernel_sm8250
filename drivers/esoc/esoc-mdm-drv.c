@@ -138,6 +138,8 @@ static void mdm_handle_clink_evt(enum esoc_evt evt,
 {
 	struct mdm_drv *mdm_drv = to_mdm_drv(eng);
 	bool unexpected_state = false;
+	unsigned int mode;
+	const char *event;
 
 	switch (evt) {
 	case ESOC_INVALID_STATE:
@@ -180,11 +182,17 @@ static void mdm_handle_clink_evt(enum esoc_evt evt,
 		 * Ignore all modem errfatals if the status is not up
 		 * or modem in run state.
 		 */
-		if (mdm_drv->mode <= CRASH) {
+		event = unexpected_state ? "UNEXPECTED_RESET" : "ERR_FATAL";
+		mode = READ_ONCE(mdm_drv->mode);
+		if (mode <= CRASH) {
+			pr_warn_ratelimited("esoc: %s ignored: mode=%u\n",
+					    event, mode);
 			esoc_mdm_log(
 			"Modem in crash state or not booted. Ignoring.\n");
 			return;
 		}
+		pr_err_ratelimited("esoc: %s accepted: mode=%u\n",
+				   event, mode);
 		esoc_mdm_log("Setting crash flag\n");
 		mdm_drv->mode = CRASH;
 		queue_work(mdm_drv->mdm_queue, &mdm_drv->ssr_work);
@@ -207,6 +215,8 @@ static void mdm_ssr_fn(struct work_struct *work)
 	/* Wait for pon to complete. Start SSR only if pon is success */
 	wait_for_completion(&mdm_drv->ssr_ready);
 	if (mdm_drv->pon_state != PON_SUCCESS) {
+		dev_warn_ratelimited(&mdm_drv->esoc_clink->dev,
+				     "SSR not started: power-on did not succeed\n");
 		esoc_mdm_log("Got errfatal but ignoring as boot failed\n");
 		return;
 	}
