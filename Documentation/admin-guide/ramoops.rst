@@ -32,17 +32,18 @@ memory to be mapped strongly ordered, and atomic operations on strongly ordered
 memory are implementation defined, and won't work on many ARMs such as omaps.
 
 The memory area is divided into ``record_size`` chunks (also rounded down to
-power of two) and each kmesg dump writes a ``record_size`` chunk of
-information.
+power of two). Each kernel dump occupies one chunk, including its headers.
 
-Limiting which kinds of kmsg dumps are stored can be controlled via
-the ``max_reason`` value, as defined in include/linux/kmsg_dump.h's
-``enum kmsg_dump_reason``. For example, to store both Oopses and Panics,
-``max_reason`` should be set to 3 (KMSG_DUMP_OOPS, including long presses), to store only Panics
-``max_reason`` should be set to 1 (KMSG_DUMP_PANIC). Setting this to 0
-(KMSG_DUMP_UNDEF), means the reason filtering will be controlled by the
-``printk.always_kmsg_dump`` boot param: if unset, it'll be KMSG_DUMP_OOPS,
-otherwise KMSG_DUMP_MAX.
+``max_reason`` selects the highest ``enum kmsg_dump_reason`` to store.
+In this kernel, 1 (``KMSG_DUMP_PANIC``) stores only panics, 2 also stores
+long presses, and 3 (``KMSG_DUMP_OOPS``, the default) also stores oopses.
+Setting 0 (``KMSG_DUMP_UNDEF``) defers to ``printk.always_kmsg_dump``:
+if enabled, all reasons are included; otherwise the limit is
+``KMSG_DUMP_OOPS``. An explicit ``max_reason`` overrides ``dump_oops``.
+
+With ``ramoops_memreserve=4M``, the Qualcomm reservation contains two
+512 KiB dump slots, a 2 MiB console, and a 1 MiB userspace message buffer,
+in that order. Save any existing records before changing layouts.
 
 The module uses a counter to record multiple dumps but the counter gets reset
 on restart (i.e. new dumps after the restart will overwrite old ones).

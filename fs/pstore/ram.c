@@ -32,6 +32,7 @@
 #include <linux/ioport.h>
 #include <linux/platform_device.h>
 #include <linux/mm.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/compiler.h>
 #include <linux/pstore_ram.h>
@@ -535,7 +536,9 @@ static void ramoops_free_przs(struct ramoops_context *cxt)
 			persistent_ram_free(cxt->dprzs[i]);
 
 		kfree(cxt->dprzs);
+		cxt->dprzs = NULL;
 		cxt->max_dump_cnt = 0;
+		cxt->dump_write_cnt = 0;
 	}
 
 	/* Free ftrace PRZs */
@@ -543,8 +546,13 @@ static void ramoops_free_przs(struct ramoops_context *cxt)
 		for (i = 0; i < cxt->max_ftrace_cnt; i++)
 			persistent_ram_free(cxt->fprzs[i]);
 		kfree(cxt->fprzs);
+		cxt->fprzs = NULL;
 		cxt->max_ftrace_cnt = 0;
 	}
+	cxt->cprz = NULL;
+	cxt->mprz = NULL;
+	cxt->pstore.buf = NULL;
+	cxt->pstore.data = NULL;
 }
 
 static int ramoops_init_przs(const char *name,
@@ -768,9 +776,9 @@ static int ramoops_probe(struct platform_device *pdev)
 	 * Only a single ramoops area allowed at a time, so fail extra
 	 * probes.
 	 */
-	if (cxt->max_dump_cnt) {
+	if (cxt->pstore.data) {
 		pr_err("already initialized\n");
-		goto fail_out;
+		return -EBUSY;
 	}
 
 	/* Make sure we didn't get bogus platform data pointer. */
@@ -808,6 +816,11 @@ static int ramoops_probe(struct platform_device *pdev)
 	cxt->ecc_info = pdata->ecc_info;
 
 	paddr = cxt->phys_addr;
+
+	if (cxt->console_size > cxt->size ||
+	    cxt->ftrace_size > cxt->size - cxt->console_size ||
+	    cxt->pmsg_size > cxt->size - cxt->console_size - cxt->ftrace_size)
+		return -EINVAL;
 
 	dump_mem_sz = cxt->size - cxt->console_size - cxt->ftrace_size
 			- cxt->pmsg_size;
@@ -858,7 +871,8 @@ static int ramoops_probe(struct platform_device *pdev)
 		cxt->pstore.flags |= PSTORE_FLAGS_PMSG;
 
 	if (cxt->pstore.flags & PSTORE_FLAGS_DMESG) {
-		/* Reserve the timestamp before compression: a truncated
+		/*
+		 * Reserve the timestamp before compression: a truncated
 		 * compressed stream cannot be recovered on the next boot.
 		 */
 		if (cxt->dprzs[0]->buffer_size <= RAMOOPS_KERNMSG_HDR_SIZE) {
@@ -951,6 +965,13 @@ static inline void ramoops_unregister_dummy(void)
 	dummy = NULL;
 }
 
+static int __init ramoops_param_max_reason(void)
+{
+	if (ramoops_max_reason >= 0)
+		return ramoops_max_reason;
+	return ramoops_dump_oops ? KMSG_DUMP_OOPS : KMSG_DUMP_PANIC;
+}
+
 static void __init ramoops_register_dummy(void)
 {
 	struct ramoops_platform_data pdata;
@@ -973,16 +994,7 @@ static void __init ramoops_register_dummy(void)
 	pdata.console_size = ramoops_console_size;
 	pdata.ftrace_size = ramoops_ftrace_size;
 	pdata.pmsg_size = ramoops_pmsg_size;
-	/* If "max_reason" is set, its value has priority over "dump_oops". */
-	if (ramoops_max_reason >= 0)
-		pdata.max_reason = ramoops_max_reason;
-	/* Otherwise, if "dump_oops" is set, parse it into "max_reason". */
-	else if (ramoops_dump_oops != -1)
-		pdata.max_reason = ramoops_dump_oops ? KMSG_DUMP_OOPS
-						     : KMSG_DUMP_PANIC;
-	/* And if neither are explicitly set, use the default. */
-	else
-		pdata.max_reason = KMSG_DUMP_OOPS;
+	pdata.max_reason = ramoops_param_max_reason();
 	pdata.flags = RAMOOPS_FLAG_FTRACE_PER_CPU;
 
 	/*
@@ -1014,22 +1026,32 @@ static int __init ramoops_memreserve(char *p)
 {
 	unsigned long size;
 
-	if (!p)
-		return 1;
+	if (!p || ramoops_data.mem_size)
+		return -EINVAL;
 
 	size = memparse(p, &p) & PAGE_MASK;
-	ramoops_data.mem_size = size;
+	if (*p || !size)
+		return -EINVAL;
+
 	ramoops_data.mem_address = 0xB0000000;
+	if (memblock_reserve(ramoops_data.mem_address, size)) {
+		pr_err("failed to reserve ramoops memory\n");
+		return -ENOMEM;
+	}
+	ramoops_data.mem_size = size;
 	ramoops_data.console_size = size / 2;
-	ramoops_data.pmsg_size = size / 2;
-	ramoops_data.max_reason = KMSG_DUMP_OOPS;
+	if (size == SZ_4M) {
+		/* Two crash records, then the console and Android pmsg. */
+		ramoops_data.record_size = SZ_512K;
+		ramoops_data.pmsg_size = SZ_1M;
+	} else {
+		ramoops_data.pmsg_size = size / 2;
+	}
 
 	pr_info("msm_reserve_ramoops_memory addr=%llx,size=%lx\n",
 		ramoops_data.mem_address, ramoops_data.mem_size);
 	pr_info("msm_reserve_ramoops_memory record_size=%lx,ftrace_size=%lx\n",
 		ramoops_data.record_size, ramoops_data.ftrace_size);
-
-	memblock_reserve(ramoops_data.mem_address, ramoops_data.mem_size);
 
 	return 0;
 }
@@ -1037,10 +1059,12 @@ early_param("ramoops_memreserve", ramoops_memreserve);
 
 static int __init msm_register_ramoops_device(void)
 {
-	pr_info("msm_register_ramoops_device\n");
-	if (platform_device_register(&ramoops_dev))
-		pr_info("Unable to register ramoops platform device\n");
-	return 0;
+	if (!ramoops_data.mem_size)
+		return 0;
+
+	/* Module parameters are not available at early_param time. */
+	ramoops_data.max_reason = ramoops_param_max_reason();
+	return platform_device_register(&ramoops_dev);
 }
 core_initcall(msm_register_ramoops_device);
 
