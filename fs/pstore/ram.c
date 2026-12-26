@@ -40,6 +40,8 @@
 #include <linux/memblock.h>
 
 #define RAMOOPS_KERNMSG_HDR "===="
+/* Prefix, 64-bit seconds, microseconds, compression flag and newline. */
+#define RAMOOPS_KERNMSG_HDR_SIZE 36
 #define MIN_MEM_SIZE 4096UL
 
 static ulong record_size = MIN_MEM_SIZE;
@@ -367,14 +369,14 @@ out:
 static size_t ramoops_write_kmsg_hdr(struct persistent_ram_zone *prz,
 				     struct pstore_record *record)
 {
-	char hdr[36]; /* "===="(4), %lld(20), "."(1), %06lu(6), "-%c\n"(3) */
+	char hdr[RAMOOPS_KERNMSG_HDR_SIZE];
 	size_t len;
 
 	len = scnprintf(hdr, sizeof(hdr),
-		RAMOOPS_KERNMSG_HDR "%lld.%06lu-%c\n",
-		(time64_t)record->time.tv_sec,
-		record->time.tv_nsec / 1000,
-		record->compressed ? 'C' : 'D');
+			RAMOOPS_KERNMSG_HDR "%lld.%06lu-%c\n",
+			(time64_t)record->time.tv_sec,
+			record->time.tv_nsec / 1000,
+			record->compressed ? 'C' : 'D');
 	persistent_ram_write(prz, hdr, len);
 
 	return len;
@@ -855,13 +857,16 @@ static int ramoops_probe(struct platform_device *pdev)
 	if (cxt->pmsg_size)
 		cxt->pstore.flags |= PSTORE_FLAGS_PMSG;
 
-	/*
-	 * Since bufsize is only used for dmesg crash dumps, it
-	 * must match the size of the dprz record (after PRZ header
-	 * and ECC bytes have been accounted for).
-	 */
 	if (cxt->pstore.flags & PSTORE_FLAGS_DMESG) {
-		cxt->pstore.bufsize = cxt->dprzs[0]->buffer_size;
+		/* Reserve the timestamp before compression: a truncated
+		 * compressed stream cannot be recovered on the next boot.
+		 */
+		if (cxt->dprzs[0]->buffer_size <= RAMOOPS_KERNMSG_HDR_SIZE) {
+			err = -EINVAL;
+			goto fail_clear;
+		}
+		cxt->pstore.bufsize = cxt->dprzs[0]->buffer_size -
+				      RAMOOPS_KERNMSG_HDR_SIZE;
 		cxt->pstore.buf = kvzalloc(cxt->pstore.bufsize, GFP_KERNEL);
 		if (!cxt->pstore.buf) {
 			pr_err("cannot allocate pstore crash dump buffer\n");

@@ -110,6 +110,8 @@ static const char *get_reason_str(enum kmsg_dump_reason reason)
 	switch (reason) {
 	case KMSG_DUMP_PANIC:
 		return "Panic";
+	case KMSG_DUMP_LONG_PRESS:
+		return "LongPress";
 	case KMSG_DUMP_OOPS:
 		return "Oops";
 	case KMSG_DUMP_EMERG:
@@ -289,8 +291,9 @@ static void allocate_buf_for_compression(void)
 	if (!IS_ENABLED(CONFIG_PSTORE_COMPRESS) || !zbackend)
 		return;
 
-	/* Skip if no pstore backend yet or compression init already done. */
-	if (!psinfo || tfm)
+	/* Late init also runs for backends without crash records. */
+	if (!psinfo || tfm || !(psinfo->flags & PSTORE_FLAGS_DMESG) ||
+	    !psinfo->bufsize)
 		return;
 
 	if (!crypto_has_comp(zbackend->name, 0, 0)) {
@@ -395,7 +398,7 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 	if (pstore_cannot_block_path(reason)) {
 		if (!spin_trylock_irqsave(&psinfo->buf_lock, flags)) {
 			pr_err("dump skipped in %s path because of concurrent dump\n",
-					in_nmi() ? "NMI" : why);
+			       in_nmi() ? "NMI" : why);
 			return;
 		}
 	} else {
@@ -429,6 +432,8 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 		/* Write dump header. */
 		header_size = snprintf(dst, dst_size, "%s#%d Part%u\n", why,
 				 oopscount, part);
+		if (header_size >= dst_size || header_size >= psinfo->bufsize)
+			break;
 		dst_size -= header_size;
 
 		/* Write dump contents. */
