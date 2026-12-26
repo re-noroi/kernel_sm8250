@@ -684,7 +684,7 @@ static void decompress_record(struct pstore_record *record)
 
 	/* Build new buffer for decompressed contents. */
 	decompressed = kvzalloc(unzipped_len + record->ecc_notice_size,
-			       GFP_KERNEL);
+				GFP_KERNEL);
 	if (!decompressed) {
 		pr_err("decompression ran out of memory\n");
 		return;

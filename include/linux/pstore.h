@@ -179,7 +179,7 @@ struct pstore_info {
 	struct module	*owner;
 	char		*name;
 
-	spinlock_t	buf_lock;
+	spinlock_t	buf_lock;	/* Serializes atomic crash writers. */
 	char		*buf;
 	size_t		bufsize;
 
