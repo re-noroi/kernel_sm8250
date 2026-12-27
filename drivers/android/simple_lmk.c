@@ -470,8 +470,7 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 	if (!test_bit(MMF_OOM_SKIP, &mm->flags))
 		return;
 
-	/* Separate thread groups can share one mm and one final release. */
-	write_lock(&mm_free_lock);
+	read_lock(&mm_free_lock);
 	for (i = 0; i < nr_victims; i++) {
 		if (victims[i].mm == mm) {
 			/*
@@ -484,9 +483,10 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 			if (reclaim_active &&
 			    atomic_inc_return_relaxed(&nr_killed) == nr_victims)
 				complete(&reclaim_done);
+			break;
 		}
 	}
-	write_unlock(&mm_free_lock);
+	read_unlock(&mm_free_lock);
 }
 
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
