@@ -14,10 +14,15 @@
 #include <linux/exportfs.h>
 #include <linux/key-type.h>
 #include <linux/highmem.h>
+#include <linux/jump_label.h>
+#include <linux/random.h>
 #include <linux/version.h>
 #include <linux/compat.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+#include <linux/fscrypt.h>
+#endif
 
-#define NOMOUNT_BASE_VERSION "23"
+#define NOMOUNT_BASE_VERSION "24"
 #ifdef NOMOUNT_COMMIT_COUNT
     #define NOMOUNT_VERSION ""NOMOUNT_BASE_VERSION" ("NOMOUNT_COMMIT_COUNT")"
 #else
@@ -35,28 +40,39 @@
 #define NM_CLEAR_RULES (1 << 1)
 #define NM_CLEAR_EXIT  (1 << 2)
 
+/* node flags */
+#define NM_NODE_NATIVE_FILE (1 << 0)
+#define NM_NODE_HAS_ANCHOR  (1 << 1)
+#define NM_NODE_HAS_OPAQUE (1 << 2)
+
 /* logs */
 #define nm_debug(fmt, ...) printk(KERN_DEBUG "NoMount: [DEBUG] " fmt, ##__VA_ARGS__)
 #define nm_info(fmt, ...) printk(KERN_INFO "NoMount: " fmt, ##__VA_ARGS__)
 #define nm_warn(fmt, ...) printk(KERN_WARNING "NoMount: [WARN] " fmt, ##__VA_ARGS__)
 #define nm_err(fmt, ...)  printk(KERN_ERR "NoMount: [ERROR] " fmt, ##__VA_ARGS__)
 
-#define NM_LEAF_HT_BITS 10
+#define NM_NODE_HT_BITS 10
 static struct nm_uid_array __rcu *nm_uids = NULL;
-static DEFINE_HASHTABLE(nm_leaves_ht, NM_LEAF_HT_BITS);
+static DEFINE_HASHTABLE(nm_nodes_ht, NM_NODE_HT_BITS);
 static DEFINE_MUTEX(nm_mutex);
 static LIST_HEAD(nm_sb_list);
+static u64 nm_name_salt;
 static struct nm_rule_array *nm_retired_arrays;
-static struct nm_leaf *nm_retired_leaves;
+static struct nm_node *nm_retired_nodes;
+static bool nm_shutdown_released;
+
+static void nm_reclaim(struct work_struct *work);
+static DECLARE_WORK(nm_reclaim_work, nm_reclaim);
 
 /* * Helpers to dynamically calculate the memory address of the strings / structs */
-#define nm_get_child_name(leaf) ((leaf)->paths + (leaf)->v_len - (leaf)->child_len)
+#define nm_node_name(node) ((node)->path + (node)->path_len - (node)->name_len)
 
 struct nm_dir_ops {
     const struct inode_operations *orig_iop;
     const struct file_operations *orig_fop;
-    struct nm_dir_node *dir_node;
+    struct nm_node *node;
     const struct dentry_operations *orig_dops;
+    bool sb_pseudo;
 
     struct inode_operations fake_iop;
     struct file_operations fake_fop;
@@ -78,15 +94,16 @@ struct nm_sop {
 
 struct nm_inode_info {
     struct path r_path;
-    union { struct nm_dir_node *dir_node; struct nm_leaf *leaf; const void *node; };
-    struct file *r_file;
+    struct inode *r_inode;
+    struct nm_node *node;
     bool opaque;
     bool backing_child;
+    bool direct_ok;
     struct rcu_head rcu;
 };
 
 struct nm_child {
-    struct nm_leaf *leaf;
+    struct nm_node *node;
     u32 hash;
 };
 
@@ -97,15 +114,6 @@ struct nm_child_array {
     u32 starts[] __aligned(4);
 };
 
-struct nm_dir_node {
-    struct rcu_head rcu;
-    struct nm_child_array __rcu *children;
-    int readdir_count;
-    atomic_t refs;
-    struct dentry *pinned_dentry;
-    struct nm_leaf *owner;
-};
-
 struct nm_rule {
     struct path r_path;
     unsigned int target_uid;
@@ -113,6 +121,7 @@ struct nm_rule {
     unsigned int deny_start;
     unsigned int deny_end;
     u16 flags;
+    u8 d_type;
 };
 
 struct nm_rule_array {
@@ -122,20 +131,22 @@ struct nm_rule_array {
     struct nm_rule rules[];
 };
 
-struct nm_leaf {
-    struct path anchor;
+struct nm_node {
     struct nm_rule_array __rcu *rules;
-    struct nm_dir_node *this_dir;
-    struct nm_dir_node *parent_dir;
+    struct nm_child_array __rcu *children;
+    struct nm_node *parent;
+    struct path pinned_path;
     unsigned long v_ino;
-    u32 v_hash;
-    u16 v_len;
-    u16 child_len;
-    bool native_file;
-    u16 child_hash;
+    int readdir_count;
+    u32 path_hash;
+    u16 path_len;
+    u16 name_len;
+    u16 name_hash;
+    u8 flags;
+    u8 needs_proxy_count;
     atomic_t refs;
-    union { struct hlist_node ht_node; struct nm_leaf *next; struct rcu_head rcu; };
-    char paths[];
+    union { struct hlist_node ht_node; struct nm_node *next; struct rcu_head rcu; };
+    char path[];
 };
 
 struct nm_rule_info {
@@ -144,17 +155,7 @@ struct nm_rule_info {
     unsigned long v_ino;
     unsigned long key;
     struct path r_path;
-    struct nm_dir_node *this_dir;
-    struct nm_leaf *leaf;
-};
-
-#define NM_UID_BLOOM_WORDS 16
-
-struct nm_uid_array {
-    struct rcu_head rcu;
-    int count;
-    u64 bloom_mask[NM_UID_BLOOM_WORDS];
-    uid_t uids[];
+    struct nm_node *node;
 };
 
 static inline struct nm_child *nm_entries(struct nm_child_array *arr)
@@ -178,6 +179,24 @@ static inline u32 nm_child_bucket(struct nm_child_array *arr, u32 hash)
     return (hash >> 5) & (arr->bucket_slots - 2);
 }
 
+#define NM_UID_BLOOM_WORDS 16
+
+struct nm_uid_array {
+    struct rcu_head rcu;
+    int count;
+    u64 bloom_mask[NM_UID_BLOOM_WORDS];
+    uid_t uids[];
+};
+
+static __always_inline void nm_uid_bloom_set(struct nm_uid_array *arr, uid_t uid)
+{
+    arr->bloom_mask[(uid >> 6) & (NM_UID_BLOOM_WORDS - 1)] |= 1ULL << (uid & 63);
+}
+static __always_inline bool nm_uid_bloom_test(struct nm_uid_array *arr, uid_t uid)
+{
+    return !!(arr->bloom_mask[(uid >> 6) & (NM_UID_BLOOM_WORDS - 1)] & (1ULL << (uid & 63)));
+}
+
 /*** Operaction Vectors ***/
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
 static const struct file_operations nm_file_fops_mmap_prepare;
@@ -189,13 +208,15 @@ static const struct inode_operations nm_dir_iops;
 static const struct dentry_operations nm_dops;
 
 /*** forward declarations ***/
+extern struct vfsmount *mntget(struct vfsmount *mnt);
 extern int vfs_path_lookup(struct dentry *, struct vfsmount *, const char *, unsigned int, struct path *);
 static struct dentry *nm_hijacked_lookup(struct inode *dir, struct dentry *dentry, unsigned int flags);
 static int nm_hijacked_iterate_dir(struct file *file, struct dir_context *ctx);
 static void nm_hijacked_put_super(struct super_block *sb);
 static void nm_hijack_dentry_ops(struct inode *dir, struct dentry *dentry, bool injected);
-static void nm_dir_put(struct nm_dir_node *dir_node);
-static void nm_leaf_put(struct nm_leaf *leaf);
+static void nm_unhook_superblock_locked(struct nm_sop *nm_sop);
+static void nm_node_put(struct nm_node *node);
+static void nm_retire_array_locked(struct nm_rule_array *arr);
 static void nm_shutdown_release(void);
 static int nm_del_rule_locked(const char *path, u16 len, unsigned int uid, unsigned int uid_end, unsigned int deny_start, unsigned int deny_end);
 static void nm_clear_state(int clear_flags);
@@ -235,64 +256,8 @@ static inline u32 nm_unpack_pos(loff_t pos) {
     return (u32)pos;
 }
 
-/* --- UIDs Array RCU Management --- */
-static __always_inline void nm_uid_bloom_set(struct nm_uid_array *arr, uid_t uid)
-{
-    arr->bloom_mask[(uid >> 6) & (NM_UID_BLOOM_WORDS - 1)] |= 1ULL << (uid & 63);
-}
-static __always_inline bool nm_uid_bloom_test(struct nm_uid_array *arr, uid_t uid)
-{
-    return !!(arr->bloom_mask[(uid >> 6) & (NM_UID_BLOOM_WORDS - 1)] & (1ULL << (uid & 63)));
-}
-
-static inline int nm_uid_add(uid_t target)
-{
-    struct nm_uid_array *old, *new_arr;
-    int count = 0;
-
-    if ((old = rcu_dereference_protected(nm_uids, lockdep_is_held(&nm_mutex)))) {
-        for (int i = 0; i < (count = old->count); i++) if (old->uids[i] == target) return -EEXIST;
-    }
-
-    if (!(new_arr = kmalloc(sizeof(*new_arr) + (count + 1) * sizeof(uid_t), GFP_KERNEL)))
-        return -ENOMEM;
-
-    new_arr->count = count + 1;
-    if (old) {
-        memcpy(new_arr->uids, old->uids, count * sizeof(uid_t));
-        memcpy(new_arr->bloom_mask, old->bloom_mask, sizeof(new_arr->bloom_mask));
-    } else {
-        memset(new_arr->bloom_mask, 0, sizeof(new_arr->bloom_mask));
-    }
-    new_arr->uids[count] = target;
-    nm_uid_bloom_set(new_arr, target);
-    rcu_assign_pointer(nm_uids, new_arr);
-    if (old) kfree_rcu(old, rcu);
-    return 0;
-}
-
-static inline int nm_uid_del(uid_t target)
-{
-    struct nm_uid_array *old, *new_arr = NULL;
-    int count, target_idx = -1;
-
-    if (!(old = rcu_dereference_protected(nm_uids, lockdep_is_held(&nm_mutex)))) return -ENOENT;
-    for (int i = 0; i < (count = old->count); i++) if (old->uids[i] == target) { target_idx = i; break; }
-    if (target_idx < 0) return -ENOENT;
-
-    if (count > 1) {
-        if (!(new_arr = kmalloc(sizeof(*new_arr) + (count - 1) * sizeof(uid_t), GFP_KERNEL))) return -ENOMEM;
-        new_arr->count = count - 1;
-        if (target_idx > 0) memcpy(new_arr->uids, old->uids, target_idx * sizeof(uid_t));
-        if (target_idx < count - 1) memcpy(new_arr->uids + target_idx, old->uids + target_idx + 1, (count - target_idx - 1) * sizeof(uid_t));
-        memset(new_arr->bloom_mask, 0, sizeof(new_arr->bloom_mask));
-        for (int i = 0; i < new_arr->count; i++)
-            nm_uid_bloom_set(new_arr, new_arr->uids[i]);
-    }
-
-    rcu_assign_pointer(nm_uids, new_arr);
-    kfree_rcu(old, rcu);
-    return 0;
+static __always_inline u32 nm_child_frag(u32 hash) {
+    return (hash >> 16) & 0xFFFF;
 }
 
 /* ============================ */
@@ -324,6 +289,14 @@ struct nm_payload {
     u32 data_size;
     char buffer[4068];
 } __attribute__((packed));
+
+struct nm_key_payload {
+    u64 user_addr;
+    u32 total_size;
+    u32 flags;
+} __attribute__((packed));
+
+#define NM_MAX_PAYLOAD (1024U * 1024U)
 
 struct nm_rule_hdr {
     u32 flags;
@@ -384,6 +357,14 @@ struct nm_del_hdr {
     #define FLAGS_VAL /* Nothing */
 #endif
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+# define nm_inode_permission(inode, mask) inode_permission(&nop_mnt_idmap, inode, mask)
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+# define nm_inode_permission(inode, mask) inode_permission(&init_user_ns, inode, mask)
+#else
+# define nm_inode_permission(inode, mask) inode_permission(inode, mask)
+#endif
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
 # define nm_lookup_one_len_unlocked(name, dentry, len) lookup_one_unlocked(&nop_mnt_idmap, &(struct qstr)QSTR_INIT((name), (len)), dentry)
 #else
@@ -395,9 +376,32 @@ struct nm_del_hdr {
     hlist_for_each_entry(dentry, &(inode)->i_dentry, d_u.d_alias)
 #endif
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
+#define file_write_and_wait_range(file, lstart, lend) \
+	filemap_write_and_wait_range((file)->f_mapping, (lstart), (lend))
+#endif
+
+#ifndef __no_sanitize_undefined
+# define __no_sanitize_undefined
+#endif
+
 #ifndef DCACHE_DONTCACHE
 # define DCACHE_DONTCACHE 0
 #endif
+
+#ifndef S_VERITY
+# define S_VERITY 0
+#endif
+#ifndef IS_ENCRYPTED
+# define IS_ENCRYPTED(inode) false
+#endif
+
+static inline void nm_sync_inode_size(struct inode *v_inode, struct inode *r_inode)
+{
+    loff_t size = i_size_read(r_inode);
+    if (unlikely(i_size_read(v_inode) != size))
+        i_size_write(v_inode, size);
+}
 
 static inline void nm_sync_inode_times(struct inode *v_inode, struct inode *r_inode)
 {
@@ -423,11 +427,15 @@ static inline int nm_call_iterate(struct file *file, struct dir_context *ctx, co
 {
     if (fop->iterate_shared)
         return fop->iterate_shared(file, ctx);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+#if defined(NM_HAS_ITERATE)
     else if (fop->iterate)
         return fop->iterate(file, ctx);
 #endif
     return -ENOTDIR;
+}
+
+static inline u32 nm_name_hash(const char *name, size_t len) {
+    return full_name_hash((const void *)(unsigned long)nm_name_salt, name, len);
 }
 
 static inline struct dentry *nm_hash_and_lookup(struct dentry *dir, struct qstr *n) {
@@ -445,7 +453,7 @@ static inline struct nm_dir_ops *nm_get_nm_fop(const struct file_operations *fop
     if (unlikely(!fop)) return NULL;
     if (fop->iterate_shared == nm_hijacked_iterate_dir)
         return container_of(fop, struct nm_dir_ops, fake_fop);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+#if defined(NM_HAS_ITERATE)
     if (fop->iterate == nm_hijacked_iterate_dir)
         return container_of(fop, struct nm_dir_ops, fake_fop);
 #endif
@@ -478,9 +486,73 @@ static inline int nm_call_orig_revalidate(const struct dentry_operations *dops, 
 #endif
 }
 
+static inline long nm_call_ioctl(struct file *f, unsigned int cmd, unsigned long arg, bool compat) {
+#ifdef CONFIG_COMPAT
+    if (compat) {
+        if (!f->f_op || !f->f_op->compat_ioctl) return -ENOTTY;
+        return f->f_op->compat_ioctl(f, cmd, arg);
+    }
+#endif
+    if (!f->f_op || !f->f_op->unlocked_ioctl) return -ENOTTY;
+    return f->f_op->unlocked_ioctl(f, cmd, arg);
+}
+
 static inline bool nm_inode_is_virtual(struct inode *inode) {
     return inode->i_op == &nm_file_iops || inode->i_op == &nm_dir_iops;
 }
+
+static bool nm_is_our_dops(struct nm_dir_ops *iop, const struct dentry_operations *dop) {
+    return dop == &nm_dops || (iop && dop == &iop->fake_dops);
+}
+
+static inline umode_t nm_visible_mode(umode_t mode) {
+    return mode & ~(S_ISUID | S_ISGID);
+}
+
+static inline bool nm_fscrypt_has_encryption_key(const struct inode *inode)
+{
+#if IS_ENABLED(CONFIG_FS_ENCRYPTION)
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+    return fscrypt_get_inode_info(inode) != NULL;
+ #else
+    return READ_ONCE(inode->i_crypt_info) != NULL;
+ #endif
+#else
+    return false;
+#endif
+}
+
+static bool nm_is_direct_fs_supported(struct super_block *sb)
+{
+    unsigned long m = sb->s_magic;
+    return m == EXT4_SUPER_MAGIC || m == F2FS_SUPER_MAGIC || m == SQUASHFS_MAGIC
+#if defined(EROFS_SUPER_MAGIC_V1) && BITS_PER_LONG == 64
+        || m == EROFS_SUPER_MAGIC_V1
+#endif
+        || m == RAMFS_MAGIC;
+}
+
+static bool nm_can_read_direct(struct inode *inode, struct file *file, struct nm_inode_info *info, struct inode *r_inode)
+{
+    if (!info->direct_ok || inode->i_sb->s_magic == OVERLAYFS_SUPER_MAGIC || !S_ISREG(inode->i_mode) || (file->f_flags & (O_ACCMODE | O_DIRECT | O_TRUNC)) != O_RDONLY || (IS_ENCRYPTED(r_inode) && !nm_fscrypt_has_encryption_key(r_inode)))
+        return false;
+
+    return true;
+}
+
+static bool nm_is_native_fs_supported(struct super_block *sb)
+{
+    unsigned long m = sb->s_magic;
+    if (m == SQUASHFS_MAGIC
+#if defined(EROFS_SUPER_MAGIC_V1) && BITS_PER_LONG == 64
+     || m == EROFS_SUPER_MAGIC_V1
+#endif
+     || ((m == EXT4_SUPER_MAGIC || m == F2FS_SUPER_MAGIC) && sb_rdonly(sb)))
+        return true;
+
+    return false;
+}
+
 
 static bool nm_is_pseudo_fs(struct super_block *sb)
 {
@@ -521,26 +593,11 @@ static bool nm_is_kernfs(struct super_block *sb)
     }
 }
 
-static bool nm_dir_lookup_tolerates_cross_sb(struct super_block *sb)
-{
-    switch (sb->s_magic) {
-    case F2FS_SUPER_MAGIC:
-    case EXT4_SUPER_MAGIC:
-#if defined(EROFS_SUPER_MAGIC_V1) && BITS_PER_LONG == 64
-    case EROFS_SUPER_MAGIC_V1:
-#endif
-    case SQUASHFS_MAGIC:
-        return true;
-    default:
-        return false;
-    }
-}
-
-static inline int nm_drop_dentry(struct dentry *dentry, unsigned int flags, bool weak)
+static inline int nm_drop_dentry(struct dentry *dentry, unsigned int flags)
 {
     if (flags & LOOKUP_RCU) return -ECHILD;
     d_drop(dentry);
-    return weak ? -ESTALE : 0;
+    return 0;
 }
 
 /* RCU read lock scope guard */
