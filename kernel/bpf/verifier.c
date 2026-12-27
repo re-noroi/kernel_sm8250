@@ -2710,7 +2710,7 @@ static int check_stack_write_var_off(struct bpf_verifier_env *env,
 	/* Variable offset writes destroy any spilled pointers in range. */
 	for (i = min_off; i < max_off; i++) {
 		u8 new_type, *stype;
-		int slot, spi;
+		int slot, spi, j;
 
 		slot = -i - 1;
 		spi = slot / BPF_REG_SIZE;
@@ -2735,6 +2735,10 @@ static int check_stack_write_var_off(struct bpf_verifier_env *env,
 
 		/* Erase all spilled pointers. */
 		state->stack[spi].spilled_ptr.type = NOT_INIT;
+		/* Scrub slots if variable-offset stack write goes over spilled pointers. */
+		if (is_spilled_reg(&state->stack[spi]))
+			for (j = 0; j < BPF_REG_SIZE; j++)
+				scrub_spilled_slot(&state->stack[spi].slot_type[j]);
 
 		/* Update the slot type. */
 		new_type = STACK_MISC;
@@ -3209,11 +3213,6 @@ static int check_map_access(struct bpf_verifier_env *env, u32 regno,
 }
 
 #define MAX_PACKET_OFF 0xffff
-
-static enum bpf_prog_type resolve_prog_type(struct bpf_prog *prog)
-{
-	return prog->aux->dst_prog ? prog->aux->dst_prog->type : prog->type;
-}
 
 static bool may_access_direct_pkt_data(struct bpf_verifier_env *env,
 				       const struct bpf_call_arg_meta *meta,
@@ -6553,6 +6552,8 @@ reject:
 			dst_reg->var_off = ptr_reg->var_off;
 			dst_reg->off = ptr_reg->off + smin_val;
 			dst_reg->raw = ptr_reg->raw;
+			if (reg_is_pkt_pointer(dst_reg) && dst_reg->range < 0)
+				memset(&dst_reg->raw, 0, sizeof(dst_reg->raw));
 			break;
 		}
 		/* A new variable offset is created.  Note that off_reg->off
@@ -6616,6 +6617,8 @@ reject:
 			dst_reg->id = ptr_reg->id;
 			dst_reg->off = ptr_reg->off - smin_val;
 			dst_reg->raw = ptr_reg->raw;
+			if (reg_is_pkt_pointer(dst_reg) && dst_reg->range < 0)
+				memset(&dst_reg->raw, 0, sizeof(dst_reg->raw));
 			break;
 		}
 		/* A new variable offset is created.  If the subtrahend is known
@@ -6645,7 +6648,7 @@ reject:
 		if (reg_is_pkt_pointer(ptr_reg)) {
 			dst_reg->id = ++env->id_gen;
 			/* something was added to pkt_ptr, set range to zero */
-			if (smin_val < 0)
+			if ((!known && smin_val < 0) || dst_reg->range < 0)
 				memset(&dst_reg->raw, 0, sizeof(dst_reg->raw));
 		}
 		break;
@@ -7901,7 +7904,19 @@ static int is_branch_taken(struct bpf_reg_state *reg, u64 val, u8 opcode,
 			   bool is_jmp32)
 {
 	if (__is_pointer_value(false, reg)) {
+		/* The low 32 bits of a valid pointer may well be zero. */
+		if (is_jmp32)
+			return -1;
+
 		if (!reg_type_not_null(reg->type))
+			return -1;
+
+		/*
+		 * The types above guarantee a non-NULL base, but an unbounded
+		 * offset can still wrap base + offset to zero.
+		 */
+		if (reg->smin_value <= -BPF_MAX_VAR_OFF ||
+		    reg->smax_value >= BPF_MAX_VAR_OFF)
 			return -1;
 
 		/* If pointer is valid tests against zero will fail so we can

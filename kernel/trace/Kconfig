@@ -146,6 +146,21 @@ config TRACING
 	select TRACE_CLOCK
 	select TASKS_RCU if PREEMPTION
 
+config ANDROID_TRACE_MARKER_STUB
+	bool "Write-only Android trace marker stubs"
+	depends on ANDROID && SYSFS
+	depends on !FTRACE && !TRACING
+	help
+	  Provide trace_marker and trace_marker_raw on tracefs without
+	  enabling kernel tracing. Writes succeed without recording data
+	  or advancing the file position shared by forked processes.
+	  Userspace must mount tracefs and set the marker permissions.
+
+	  Leave this disabled if you need to capture trace data.
+
+config TRACEFS_FS
+	def_bool TRACING || ANDROID_TRACE_MARKER_STUB
+
 config GENERIC_TRACER
 	bool
 	select TRACING

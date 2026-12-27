@@ -442,13 +442,10 @@ struct sock *lookup_reuseport(struct net *net, struct sock *sk,
 	struct sock *reuse_sk = NULL;
 	u32 hash;
 
-	if (sk->sk_reuseport && sk->sk_state != TCP_ESTABLISHED) {
+	if (sk->sk_reuseport) {
 		hash = udp_ehashfn(net, daddr, hnum, saddr, sport);
 		reuse_sk = reuseport_select_sock(sk, hash, skb,
 						 sizeof(struct udphdr));
-		/* Fall back to scoring if group has connections */
-		if (reuseport_has_conns(sk, false))
-			return NULL;
 	}
 	return reuse_sk;
 }
@@ -467,16 +464,34 @@ static struct sock *udp4_lib_lookup2(struct net *net,
 	result = NULL;
 	badness = 0;
 	udp_portaddr_for_each_entry_rcu(sk, &hslot2->head) {
-		score = compute_score(sk, net, saddr, sport,
-				      daddr, hnum, dif, sdif, exact_dif);
-		if (score > badness) {
-			result = lookup_reuseport(net, sk, skb,
-						  saddr, sport, daddr, hnum);
-			if (result)
-				return result;
+		bool need_rescore = false;
 
-			badness = score;
+rescore:
+		score = compute_score(need_rescore ? result : sk, net, saddr,
+				      sport, daddr, hnum, dif, sdif, exact_dif);
+		if (score <= badness)
+			continue;
+		badness = score;
+		if (need_rescore)
+			continue;
+		if (!sk->sk_reuseport || sk->sk_state == TCP_ESTABLISHED) {
+			result = sk;
+			continue;
 		}
+
+		result = lookup_reuseport(net, sk, skb, saddr, sport, daddr, hnum);
+		if (!result) {
+			result = sk;
+			continue;
+		}
+		if (!reuseport_has_conns(sk, false))
+			return result;
+		if (IS_ERR(result))
+			continue;
+
+		/* Reuse the scoring path for the selected group member. */
+		need_rescore = true;
+		goto rescore;
 	}
 	return result;
 }
@@ -494,7 +509,6 @@ struct sock *__udp4_lib_lookup(struct net *net, __be32 saddr,
 	struct udp_hslot *hslot2, *hslot = &udptable->hash[slot];
 	bool exact_dif = udp_lib_exact_dif_match(net, skb);
 	int score, badness;
-	u32 hash = 0;
 
 	if (hslot->count > 10) {
 		hash2 = ipv4_portaddr_hash(net, daddr, hnum);
@@ -530,24 +544,36 @@ begin:
 	result = NULL;
 	badness = 0;
 	sk_for_each_rcu(sk, &hslot->head) {
-		score = compute_score(sk, net, saddr, sport,
-				      daddr, hnum, dif, sdif, exact_dif);
-		if (score > badness) {
-			if (sk->sk_reuseport) {
-				hash = udp_ehashfn(net, daddr, hnum,
-						   saddr, sport);
-				result = reuseport_select_sock(sk, hash, skb,
-							sizeof(struct udphdr));
-				if (IS_ERR(result))
-					return NULL;
-				if (result)
-					return result;
-			}
+		bool need_rescore = false;
+
+rescore:
+		score = compute_score(need_rescore ? result : sk, net, saddr,
+				      sport, daddr, hnum, dif, sdif, exact_dif);
+		if (score <= badness)
+			continue;
+		badness = score;
+		if (need_rescore)
+			continue;
+		if (!sk->sk_reuseport || sk->sk_state == TCP_ESTABLISHED) {
 			result = sk;
-			badness = score;
+			continue;
 		}
+
+		result = lookup_reuseport(net, sk, skb, saddr, sport, daddr, hnum);
+		if (!result) {
+			result = sk;
+			continue;
+		}
+		if (!reuseport_has_conns(sk, false))
+			return IS_ERR(result) ? NULL : result;
+		if (IS_ERR(result))
+			continue;
+
+		/* Reuse the scoring path for the selected group member. */
+		need_rescore = true;
+		goto rescore;
 	}
-	return result;
+	return IS_ERR(result) ? NULL : result;
 }
 EXPORT_SYMBOL_GPL(__udp4_lib_lookup);
 

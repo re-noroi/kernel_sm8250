@@ -34,9 +34,7 @@ struct bpf_cgroup_storage_info {
 	struct bpf_cgroup_storage *storage[MAX_BPF_CGROUP_STORAGE_TYPE];
 };
 
-/* For each cpu, permit maximum BPF_CGROUP_STORAGE_NEST_MAX number of tasks
- * to use bpf cgroup storage simultaneously.
- */
+/* Nested invocations on the same CPU use separate storage slots. */
 DECLARE_PER_CPU(struct bpf_cgroup_storage_info,
 		bpf_cgroup_storage_info[BPF_CGROUP_STORAGE_NEST_MAX]);
 
@@ -176,8 +174,9 @@ static inline int bpf_cgroup_storage_set(struct bpf_cgroup_storage
 					 *storage[MAX_BPF_CGROUP_STORAGE_TYPE])
 {
 	enum bpf_cgroup_storage_type stype;
-	int i, err = 0;
+	int i;
 
+	/* A preempted program must not hold a slot across a task switch. */
 	preempt_disable();
 	for (i = 0; i < BPF_CGROUP_STORAGE_NEST_MAX; i++) {
 		if (unlikely(this_cpu_read(bpf_cgroup_storage_info[i].task) != NULL))
@@ -187,14 +186,11 @@ static inline int bpf_cgroup_storage_set(struct bpf_cgroup_storage
 		for_each_cgroup_storage_type(stype)
 			this_cpu_write(bpf_cgroup_storage_info[i].storage[stype],
 				       storage[stype]);
-		goto out;
+		return 0;
 	}
-	err = -EBUSY;
 	WARN_ON_ONCE(1);
-
-out:
 	preempt_enable();
-	return err;
+	return -EBUSY;
 }
 
 static inline void bpf_cgroup_storage_unset(void)
@@ -206,8 +202,9 @@ static inline void bpf_cgroup_storage_unset(void)
 			continue;
 
 		this_cpu_write(bpf_cgroup_storage_info[i].task, NULL);
-		return;
+		break;
 	}
+	preempt_enable();
 }
 
 struct bpf_cgroup_storage *

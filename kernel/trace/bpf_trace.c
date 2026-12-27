@@ -582,6 +582,8 @@ BPF_CALL_5(bpf_seq_printf, struct seq_file *, m, char *, fmt, u32, fmt_size,
 	struct bpf_seq_printf_buf *bufs;
 	const u64 *args = data;
 
+	/* Independent iterator readers share one formatting buffer per CPU. */
+	preempt_disable();
 	buf_used = this_cpu_inc_return(bpf_seq_printf_buf_used);
 	if (WARN_ON_ONCE(buf_used > 1)) {
 		err = -EBUSY;
@@ -741,6 +743,7 @@ BPF_CALL_5(bpf_seq_printf, struct seq_file *, m, char *, fmt, u32, fmt_size,
 	err = seq_has_overflowed(m) ? -EOVERFLOW : 0;
 out:
 	this_cpu_dec(bpf_seq_printf_buf_used);
+	preempt_enable();
 	return err;
 }
 

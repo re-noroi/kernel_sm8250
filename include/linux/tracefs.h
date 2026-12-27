@@ -23,7 +23,7 @@
 
 struct file_operations;
 
-#ifdef CONFIG_TRACING
+#ifdef CONFIG_TRACEFS_FS
 
 struct dentry *tracefs_create_file(const char *name, umode_t mode,
 				   struct dentry *parent, void *data,
@@ -40,6 +40,6 @@ struct dentry *tracefs_create_instance_dir(const char *name, struct dentry *pare
 
 bool tracefs_initialized(void);
 
-#endif /* CONFIG_TRACING */
+#endif /* CONFIG_TRACEFS_FS */
 
 #endif

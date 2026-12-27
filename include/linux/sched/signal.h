@@ -3,6 +3,7 @@
 #define _LINUX_SCHED_SIGNAL_H
 
 #include <linux/rculist.h>
+#include <linux/rwsem.h>
 #include <linux/signal.h>
 #include <linux/sched.h>
 #include <linux/sched/jobctl.h>
@@ -230,6 +231,8 @@ struct signal_struct {
 	struct mm_struct *oom_mm;	/* recorded mm when the thread group got
 					 * killed by the oom killer */
 
+	/* Protect the mm, files and credentials transition during exec. */
+	struct rw_semaphore exec_update_lock;
 	struct mutex cred_guard_mutex;	/* guard against foreign influences on
 					 * credential calculations
 					 * (notably. ptrace) */

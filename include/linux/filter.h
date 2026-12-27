@@ -15,6 +15,7 @@
 #include <linux/printk.h>
 #include <linux/workqueue.h>
 #include <linux/sched.h>
+#include <linux/sched/clock.h>
 #include <linux/capability.h>
 #include <linux/cryptohash.h>
 #include <linux/set_memory.h>
@@ -630,18 +631,26 @@ struct sk_filter {
 
 DECLARE_STATIC_KEY_FALSE(bpf_stats_enabled_key);
 
+static __always_inline void bpf_prog_update_stats(const struct bpf_prog *prog,
+						  u64 start)
+{
+	/* On 64-bit, u64_stats_sync alone does not serialize writers. */
+	struct bpf_prog_stats *stats = get_cpu_ptr(prog->stats);
+	unsigned long flags = u64_stats_update_begin_irqsave(&stats->syncp);
+
+	stats->cnt++;
+	stats->nsecs += sched_clock() - start;
+	u64_stats_update_end_irqrestore(&stats->syncp, flags);
+	put_cpu_ptr(stats);
+}
+
 #define __BPF_PROG_RUN(prog, ctx, dfunc)	({			\
 	u32 __ret;							\
 	cant_migrate();							\
 	if (static_branch_unlikely(&bpf_stats_enabled_key)) {		\
-		struct bpf_prog_stats *__stats;				\
 		u64 __start = sched_clock();				\
 		__ret = dfunc(ctx, (prog)->insnsi, (prog)->bpf_func);	\
-		__stats = this_cpu_ptr(prog->stats);			\
-		u64_stats_update_begin(&__stats->syncp);		\
-		__stats->cnt++;						\
-		__stats->nsecs += sched_clock() - __start;		\
-		u64_stats_update_end(&__stats->syncp);			\
+		bpf_prog_update_stats(prog, __start);			\
 	} else {							\
 		__ret = dfunc(ctx, (prog)->insnsi, (prog)->bpf_func);	\
 	}								\
@@ -657,9 +666,6 @@ DECLARE_STATIC_KEY_FALSE(bpf_stats_enabled_key);
  * This uses migrate_disable/enable() explicitly to document that the
  * invocation of a BPF program does not require reentrancy protection
  * against a BPF program which is invoked from a preempting task.
- *
- * For non RT enabled kernels migrate_disable/enable() maps to
- * preempt_disable/enable(), i.e. it disables also preemption.
  */
 static inline u32 bpf_prog_run_pin_on_cpu(const struct bpf_prog *prog,
 					  const void *ctx)
