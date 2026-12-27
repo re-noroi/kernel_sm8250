@@ -13,6 +13,8 @@
 #include <linux/cleanup.h>
 
 #ifdef CONFIG_TASKS_TRACE_RCU
+#include <linux/srcu.h>
+
 extern struct srcu_struct rcu_tasks_trace_srcu_struct;
 #endif // #ifdef CONFIG_TASKS_TRACE_RCU
 
