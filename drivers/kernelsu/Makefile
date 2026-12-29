@@ -35,6 +35,15 @@ ifeq ($(shell grep -q "struct selinux_state " $(srctree)/security/selinux/includ
 CFLAGS_ksu.o += -DKSU_COMPAT_HAS_SELINUX_STATE
 endif
 
+# CONFIG_LSM can be backported without SELinux's shared security blobs.
+ifeq ($(shell grep -qw selinux_inode $(srctree)/security/selinux/include/objsec.h; echo $$?),1)
+CFLAGS_ksu.o += -DKSU_NEEDS_SELINUX_INODE
+endif
+
+ifeq ($(shell grep -qw selinux_cred $(srctree)/security/selinux/include/objsec.h; echo $$?),1)
+CFLAGS_ksu.o += -DKSU_NEEDS_SELINUX_CRED
+endif
+
 # UL, look for iterate_dir on ‎fs/readdir.c
 ifeq ($(shell grep -q "^int iterate_dir" $(srctree)/fs/readdir.c 2>/dev/null; echo $$?),0)
 $(info -- KernelSU/compat: iterate_dir found!)

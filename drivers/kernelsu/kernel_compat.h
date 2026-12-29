@@ -483,9 +483,13 @@ __weak char *bin2hex(char *dst, const void *src, size_t count)
 }
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0) && !defined(CONFIG_LSM)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0)
+#ifdef KSU_NEEDS_SELINUX_INODE
 #define selinux_inode(inode) ((inode)->i_security)
+#endif
+#ifdef KSU_NEEDS_SELINUX_CRED
 #define selinux_cred(cred) ((cred)->security)
+#endif
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION (4, 15, 0)
