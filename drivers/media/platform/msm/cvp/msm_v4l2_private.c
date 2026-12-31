@@ -3,6 +3,8 @@
  * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/compat.h>
+
 #include "msm_v4l2_private.h"
 #include "cvp_hfi_api.h"
 
