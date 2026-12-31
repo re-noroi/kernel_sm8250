@@ -2024,7 +2024,8 @@ bpf_prog_load_check_attach(enum bpf_prog_type prog_type,
 /* last field in 'union bpf_attr' used by this command */
 #define	BPF_PROG_LOAD_LAST_FIELD attach_btf_id
 
-static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr)
+static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr,
+			 const char **stage)
 {
 	enum bpf_prog_type type = attr->prog_type;
 	struct bpf_prog *prog;
@@ -2139,13 +2140,17 @@ static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr)
 	}
 
 	/* run eBPF verifier */
+	*stage = "verify";
 	err = bpf_check(&prog, attr, uattr);
 	if (err < 0)
 		goto free_used_maps;
 
+	*stage = "runtime";
 	prog = bpf_prog_select_runtime(prog, &err);
 	if (err < 0)
 		goto free_used_maps;
+
+	*stage = "publish";
 
 	/* Fault handlers need the symbol as soon as the ID permits execution. */
 	bpf_prog_kallsyms_add(prog);
@@ -3376,6 +3381,9 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 	switch (cmd) {
 	case BPF_MAP_CREATE:
 		err = map_create(&attr);
+		if (err < 0)
+			bpf_boot_loader_error("map", attr.map_type,
+					      attr.max_entries, err);
 		break;
 	case BPF_MAP_LOOKUP_ELEM:
 		err = map_lookup_elem(&attr);
@@ -3405,9 +3413,15 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 	case BPF_MAP_FREEZE:
 		err = map_freeze(&attr);
 		break;
-	case BPF_PROG_LOAD:
-		err = bpf_prog_load(&attr, uattr);
+	case BPF_PROG_LOAD: {
+		const char *stage = "load";
+
+		err = bpf_prog_load(&attr, uattr, &stage);
+		if (err < 0)
+			bpf_boot_loader_error(stage, attr.prog_type,
+					      attr.insn_cnt, err);
 		break;
+	}
 	case BPF_OBJ_PIN:
 		err = bpf_obj_pin(&attr);
 		break;
@@ -3469,7 +3483,7 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 	else if (cmd == BPF_PROG_QUERY)
 		netd_boot_trace("query type=%u ret=%d", attr.query.attach_type,
 				err);
-	else
+	else if (err < 0 || (cmd != BPF_OBJ_GET && cmd != BPF_OBJ_GET_INFO_BY_FD))
 		netd_boot_trace("bpf cmd=%d ret=%d", cmd, err);
 	return err;
 }

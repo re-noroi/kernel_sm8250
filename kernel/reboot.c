@@ -291,6 +291,24 @@ void bpf_boot_get_load(unsigned int id, unsigned int insns, unsigned int sites)
 	record_boot_event(line);
 }
 
+void bpf_boot_loader_error(const char *stage, unsigned int type,
+			   unsigned int count, int err)
+{
+	char comm[TASK_COMM_LEN], line[sizeof(boot_events[0])];
+
+	if (!uid_eq(current_uid(), GLOBAL_ROOT_UID) ||
+	    ktime_get_boottime_seconds() > 90)
+		return;
+	get_task_comm(comm, current->group_leader);
+	if (strcmp(comm, "netbpfload") && strcmp(comm, "bpfloader") &&
+	    !strstarts(comm, "uprobestats"))
+		return;
+
+	scnprintf(line, sizeof(line), "%s[%d] %s type=%u count=%u ret=%d",
+		  comm, current->tgid, stage, type, count, err);
+	record_boot_event(line);
+}
+
 void netd_boot_trace(const char *fmt, ...)
 {
 	char leader[TASK_COMM_LEN], line[sizeof(boot_events[0])];
@@ -344,7 +362,9 @@ void kernel_restart(char *cmd)
 	kernel_restart_prepare(cmd);
 	migrate_to_reboot_cpu();
 	syscore_shutdown();
-	if (cmd && !strcmp(cmd, "netd1shot-fail"))
+	if (cmd && (!strcmp(cmd, "netd1shot-fail") ||
+		    !strcmp(cmd, "bpfloader-failed") ||
+		    !strcmp(cmd, "netbpfload-failed")))
 		dump_netd_boot_trace();
 	if (!cmd)
 		pr_emerg("Restarting system\n");
