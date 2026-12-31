@@ -49,6 +49,9 @@ bpf_prog_run_array_cg(const struct cgroup_bpf *cgrp,
 	while ((prog = READ_ONCE(item->prog))) {
 		run_ctx.prog_item = item;
 		func_ret = run_prog(prog, ctx);
+		if (atype == CGROUP_GETSOCKOPT && prog->aux)
+			netd_boot_trace("get id=%u verdict=%u retval=%d",
+					prog->aux->id, func_ret, run_ctx.retval);
 		if (ret_flags) {
 			*(ret_flags) |= (func_ret >> 1);
 			func_ret &= 1;
@@ -564,6 +567,8 @@ int __cgroup_bpf_query(struct cgroup *cgrp, const union bpf_attr *attr,
 	return ret;
 }
 
+static void trace_sockopt_program(const struct bpf_prog *prog);
+
 int cgroup_bpf_prog_attach(const union bpf_attr *attr,
 			   enum bpf_prog_type ptype, struct bpf_prog *prog)
 {
@@ -583,6 +588,9 @@ int cgroup_bpf_prog_attach(const union bpf_attr *attr,
 			return PTR_ERR(replace_prog);
 		}
 	}
+
+	if (attr->attach_type == BPF_CGROUP_GETSOCKOPT)
+		trace_sockopt_program(prog);
 
 	ret = cgroup_bpf_attach(cgrp, prog, replace_prog, attr->attach_type,
 				attr->attach_flags);
@@ -929,8 +937,25 @@ BPF_CALL_1(bpf_set_retval, int, retval)
 	struct bpf_cg_run_ctx *ctx =
 		container_of(current->bpf_ctx, struct bpf_cg_run_ctx, run_ctx);
 
+	if (in_task())
+		netd_boot_trace("set_retval old=%d new=%d", ctx->retval, retval);
 	ctx->retval = retval;
 	return 0;
+}
+
+/* At attach time helper IDs have already become relative call offsets. */
+static void trace_sockopt_program(const struct bpf_prog *prog)
+{
+	const struct bpf_insn *insn = prog->insnsi;
+	u32 i, calls = 0;
+
+	for (i = 0; i < prog->len; i++, insn++) {
+		if (insn->code == (BPF_JMP | BPF_CALL) && !insn->src_reg &&
+		    insn->imm == (s32)BPF_CALL_IMM(bpf_set_retval))
+			calls++;
+	}
+	netd_boot_trace("get id=%u name=%s insns=%u set_retval_sites=%u",
+			prog->aux->id, prog->aux->name, prog->len, calls);
 }
 
 static const struct bpf_func_proto bpf_set_retval_proto = {

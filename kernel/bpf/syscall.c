@@ -2031,6 +2031,8 @@ static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr)
 	int err;
 	char license[128];
 	bool is_gpl;
+	u32 retval_sites = 0;
+	bool trace_get;
 
 	if (CHECK_ATTR(BPF_PROG_LOAD))
 		return -EINVAL;
@@ -2120,6 +2122,22 @@ static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr)
 	if (err)
 		goto free_prog;
 
+	trace_get = type == BPF_PROG_TYPE_CGROUP_SOCKOPT &&
+		    prog->expected_attach_type == BPF_CGROUP_GETSOCKOPT &&
+		    uid_eq(current_uid(), GLOBAL_ROOT_UID) &&
+		    ktime_get_boottime_seconds() <= 90 &&
+		    strstarts(current->comm, "netbpfload");
+	if (trace_get) {
+		const struct bpf_insn *insn = prog->insnsi;
+		u32 i;
+
+		for (i = 0; i < prog->len; i++, insn++) {
+			if (insn->code == (BPF_JMP | BPF_CALL) &&
+			    !insn->src_reg && insn->imm == BPF_FUNC_set_retval)
+				retval_sites++;
+		}
+	}
+
 	/* run eBPF verifier */
 	err = bpf_check(&prog, attr, uattr);
 	if (err < 0)
@@ -2135,6 +2153,9 @@ static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr)
 	err = bpf_prog_alloc_id(prog);
 	if (err)
 		goto free_used_maps;
+
+	if (trace_get)
+		bpf_boot_get_load(prog->aux->id, attr->insn_cnt, retval_sites);
 
 	/* Upon success of bpf_prog_alloc_id(), the BPF prog is
 	 * effectively publicly exposed. However, retrieving via

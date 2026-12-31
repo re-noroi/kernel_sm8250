@@ -240,7 +240,7 @@ void migrate_to_reboot_cpu(void)
 /* Keep uname samples separate so repeated map operations cannot evict them. */
 static DEFINE_SPINLOCK(boot_trace_lock);
 static char boot_names[8][128];
-static char boot_events[64][96];
+static char boot_events[128][96];
 static unsigned int boot_name_count, boot_event_count;
 static bool boot_trace_frozen;
 
@@ -271,6 +271,26 @@ void bpf_boot_uname(const char *release)
 	pr_err_ratelimited("[BPF-BOOT] %s\n", line);
 }
 
+static void record_boot_event(const char *line)
+{
+	spin_lock(&boot_trace_lock);
+	if (!boot_trace_frozen)
+		strscpy(boot_events[boot_event_count++ % ARRAY_SIZE(boot_events)],
+			line, sizeof(boot_events[0]));
+	spin_unlock(&boot_trace_lock);
+	pr_err_ratelimited("[BPF-BOOT] %s\n", line);
+}
+
+void bpf_boot_get_load(unsigned int id, unsigned int insns, unsigned int sites)
+{
+	char line[sizeof(boot_events[0])];
+
+	scnprintf(line, sizeof(line),
+		  "load get id=%u insns=%u raw_set_retval_sites=%u",
+		  id, insns, sites);
+	record_boot_event(line);
+}
+
 void netd_boot_trace(const char *fmt, ...)
 {
 	char leader[TASK_COMM_LEN], line[sizeof(boot_events[0])];
@@ -288,12 +308,7 @@ void netd_boot_trace(const char *fmt, ...)
 	va_start(args, fmt);
 	vscnprintf(line + len, sizeof(line) - len, fmt, args);
 	va_end(args);
-	spin_lock(&boot_trace_lock);
-	if (!boot_trace_frozen)
-		strscpy(boot_events[boot_event_count++ % ARRAY_SIZE(boot_events)],
-			line, sizeof(line));
-	spin_unlock(&boot_trace_lock);
-	pr_err_ratelimited("[BPF-BOOT] %s\n", line);
+	record_boot_event(line);
 }
 
 static void dump_netd_boot_trace(void)

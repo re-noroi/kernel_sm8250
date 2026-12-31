@@ -8,5 +8,6 @@
 
 void __printf(1, 2) netd_boot_trace(const char *fmt, ...);
 void bpf_boot_uname(const char *release);
+void bpf_boot_get_load(unsigned int id, unsigned int insns, unsigned int sites);
 
 #endif
