@@ -1263,17 +1263,43 @@ static int override_release(char __user *release, size_t len)
 	return ret;
 }
 
-static bool use_android_bpf_release(void)
+static bool is_android_bpf_comm(const char *comm)
 {
-	char comm[TASK_COMM_LEN];
-
-	if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
-		return false;
-
-	get_task_comm(comm, current);
 	/* The uprobestats prefix also covers the truncated uprobestatsbpfload. */
 	return strstarts(comm, "bpfloader") || strstarts(comm, "netbpfload") ||
-	       strstarts(comm, "uprobestats") || strstarts(comm, "netd");
+	       strstarts(comm, "uprobestats") || strstarts(comm, "netd") ||
+	       strstarts(comm, "lmkd") || strstarts(comm, "clatd");
+}
+
+static bool use_android_bpf_release(void)
+{
+	uid_t uid = from_kuid_munged(&init_user_ns, current_uid());
+	char comm[TASK_COMM_LEN];
+	char leader_comm[TASK_COMM_LEN];
+
+	/* Never spoof for untrusted Android app UIDs (AID_APP_START = 10000). */
+	if (uid >= 10000)
+		return false;
+
+	/* AID_NETWORK_STACK (1073) and AID_CLAT (1029). */
+	if (uid == 1073 || uid == 1029)
+		return true;
+
+	get_task_comm(comm, current);
+	if (is_android_bpf_comm(comm))
+		return true;
+
+	if (current->group_leader != current) {
+		get_task_comm(leader_comm, current->group_leader);
+		if (is_android_bpf_comm(leader_comm))
+			return true;
+		if (uid == 1000 && !strcmp(leader_comm, "system_server"))
+			return true;
+	} else if (uid == 1000 && !strcmp(comm, "system_server")) {
+		return true;
+	}
+
+	return false;
 }
 
 SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
