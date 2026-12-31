@@ -3454,8 +3454,8 @@ static bool btf_resolve_valid(struct btf_verifier_env *env,
 		       !btf->resolved_sizes[type_id];
 
 	if (btf_type_is_decl_tag(t) || btf_type_is_func(t))
-		return btf_resolved_type_id(btf, type_id) &&
-		       !btf_resolved_type_size(btf, type_id);
+		return btf->resolved_ids[type_id] &&
+		       !btf->resolved_sizes[type_id];
 
 	if (btf_type_is_modifier(t) || btf_type_is_ptr(t) ||
 	    btf_type_is_var(t)) {
