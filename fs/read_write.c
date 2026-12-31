@@ -7,7 +7,9 @@
 
 #include <linux/slab.h>
 #include <linux/stat.h>
+#include <linux/sched.h>
 #include <linux/sched/xacct.h>
+#include <linux/mm.h>
 #include <linux/fcntl.h>
 #include <linux/file.h>
 #include <linux/uio.h>
@@ -443,6 +445,89 @@ ssize_t kernel_read(struct file *file, void *buf, size_t count, loff_t *pos)
 }
 EXPORT_SYMBOL(kernel_read);
 
+static ssize_t neutralize_bpf_kver_override(struct file *file,
+					    char __user *buf, loff_t *pos,
+					    ssize_t ret)
+{
+	static const char key[] = "ro.bpf.kver_override=";
+	const size_t key_len = sizeof(key) - 1;
+	struct inode *inode;
+	struct dentry *dentry;
+	const char *name;
+	unsigned int name_len;
+	char *kbuf;
+	ssize_t i, tail, trim = 0;
+	bool modified = false;
+
+	if (likely(!is_global_init(current)) || uaccess_kernel() || ret <= 0)
+		return ret;
+
+	inode = file_inode(file);
+	if (!inode || !S_ISREG(inode->i_mode))
+		return ret;
+
+	dentry = file->f_path.dentry;
+	if (!dentry)
+		return ret;
+
+	name = dentry->d_name.name;
+	name_len = dentry->d_name.len;
+	if (!((name_len >= 5 && !memcmp(name + name_len - 5, ".prop", 5)) ||
+	      (name_len == 12 && !memcmp(name, "prop.default", 12))))
+		return ret;
+
+	if (ret > (256 * 1024))
+		return ret;
+
+	kbuf = kvmalloc(ret, GFP_KERNEL);
+	if (!kbuf)
+		return ret;
+
+	if (copy_from_user(kbuf, buf, ret))
+		goto out_free;
+
+	if (ret >= (ssize_t)key_len) {
+		for (i = 0; i <= ret - (ssize_t)key_len; i++) {
+			if ((i == 0 || kbuf[i - 1] == '\n' ||
+			     kbuf[i - 1] == '\r') &&
+			    !memcmp(kbuf + i, key, key_len)) {
+				kbuf[i] = '#';
+				modified = true;
+				pr_info("android_bpf: neutralized ro.bpf.kver_override in %s\n",
+					name);
+			}
+		}
+	}
+
+	/* Avoid splitting the key across consecutive read() chunks. */
+	if (ret > 1 && pos && *pos < i_size_read(inode)) {
+		ssize_t max_tail = min_t(ssize_t, ret - 1, key_len - 1);
+
+		for (tail = max_tail; tail >= 1; tail--) {
+			ssize_t start = ret - tail;
+
+			if ((start == 0 || kbuf[start - 1] == '\n' ||
+			     kbuf[start - 1] == '\r') &&
+			    !memcmp(kbuf + start, key, tail)) {
+				trim = tail;
+				break;
+			}
+		}
+	}
+
+	if (modified && copy_to_user(buf, kbuf, ret - trim))
+		goto out_free;
+
+	if (trim) {
+		*pos -= trim;
+		ret -= trim;
+	}
+
+out_free:
+	kvfree(kbuf);
+	return ret;
+}
+
 ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
 {
 	ssize_t ret;
@@ -460,6 +545,7 @@ ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
 			count =  MAX_RW_COUNT;
 		ret = __vfs_read(file, buf, count, pos);
 		if (ret > 0) {
+			ret = neutralize_bpf_kver_override(file, buf, pos, ret);
 			fsnotify_access(file);
 			add_rchar(current, ret);
 		}
