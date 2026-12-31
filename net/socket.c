@@ -81,6 +81,7 @@
 #include <linux/mount.h>
 #include <linux/security.h>
 #include <linux/syscalls.h>
+#include <linux/bpf_boot.h>
 #include <linux/compat.h>
 #include <linux/kmod.h>
 #include <linux/audit.h>
@@ -2129,7 +2130,11 @@ out_put:
 SYSCALL_DEFINE5(setsockopt, int, fd, int, level, int, optname,
 		char __user *, optval, int, optlen)
 {
-	return __sys_setsockopt(fd, level, optname, optval, optlen);
+	int ret = __sys_setsockopt(fd, level, optname, optval, optlen);
+
+	netd_boot_trace("set level=%d opt=%#x len=%d ret=%d", level, optname,
+			optlen, ret);
+	return ret;
 }
 
 /*
@@ -2163,6 +2168,8 @@ static int __sys_getsockopt(int fd, int level, int optname,
 	err = BPF_CGROUP_RUN_PROG_GETSOCKOPT(sock->sk, level, optname, optval,
 					     optlen, max_optlen, err);
 out_put:
+	netd_boot_trace("get level=%d opt=%#x len=%d ret=%d", level, optname,
+			max_optlen, err);
 	fput_light(sock->file, fput_needed);
 	return err;
 }

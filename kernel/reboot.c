@@ -6,7 +6,13 @@
 
 #define pr_fmt(fmt)	"reboot: " fmt
 
+#include <linux/bpf_boot.h>
+#include <linux/cred.h>
 #include <linux/ctype.h>
+#include <linux/ktime.h>
+#include <linux/ratelimit.h>
+#include <linux/sched.h>
+#include <linux/string.h>
 #include <linux/export.h>
 #include <linux/kexec.h>
 #include <linux/kmod.h>
@@ -231,6 +237,85 @@ void migrate_to_reboot_cpu(void)
 	set_cpus_allowed_ptr(current, cpumask_of(cpu));
 }
 
+/* Keep uname samples separate so repeated map operations cannot evict them. */
+static DEFINE_SPINLOCK(boot_trace_lock);
+static char boot_names[8][128];
+static char boot_events[64][96];
+static unsigned int boot_name_count, boot_event_count;
+static bool boot_trace_frozen;
+
+void bpf_boot_uname(const char *release)
+{
+	char leader[TASK_COMM_LEN], caller[TASK_COMM_LEN];
+	char line[sizeof(boot_names[0])];
+
+	if (ktime_get_boottime_seconds() > 90 ||
+	    __kuid_val(current_uid()) > 1000)
+		return;
+	get_task_comm(leader, current->group_leader);
+	get_task_comm(caller, current);
+	if (!strnstr(leader, "bpf", TASK_COMM_LEN) &&
+	    !strnstr(leader, "netd", TASK_COMM_LEN) &&
+	    !strnstr(caller, "bpf", TASK_COMM_LEN) &&
+	    !strnstr(caller, "netd", TASK_COMM_LEN))
+		return;
+
+	scnprintf(line, sizeof(line), "uname %s/%s pid=%d uid=%u release=%s",
+		  leader, caller, current->tgid, __kuid_val(current_uid()),
+		  release);
+	spin_lock(&boot_trace_lock);
+	if (!boot_trace_frozen)
+		strscpy(boot_names[boot_name_count++ % ARRAY_SIZE(boot_names)],
+			line, sizeof(line));
+	spin_unlock(&boot_trace_lock);
+	pr_err_ratelimited("[BPF-BOOT] %s\n", line);
+}
+
+void netd_boot_trace(const char *fmt, ...)
+{
+	char leader[TASK_COMM_LEN], line[sizeof(boot_events[0])];
+	va_list args;
+	int len;
+
+	if (!uid_eq(current_uid(), GLOBAL_ROOT_UID) ||
+	    ktime_get_boottime_seconds() > 90)
+		return;
+	get_task_comm(leader, current->group_leader);
+	if (strncmp(leader, "netd", 4))
+		return;
+
+	len = scnprintf(line, sizeof(line), "%s[%d] ", leader, current->tgid);
+	va_start(args, fmt);
+	vscnprintf(line + len, sizeof(line) - len, fmt, args);
+	va_end(args);
+	spin_lock(&boot_trace_lock);
+	if (!boot_trace_frozen)
+		strscpy(boot_events[boot_event_count++ % ARRAY_SIZE(boot_events)],
+			line, sizeof(line));
+	spin_unlock(&boot_trace_lock);
+	pr_err_ratelimited("[BPF-BOOT] %s\n", line);
+}
+
+static void dump_netd_boot_trace(void)
+{
+	unsigned int i;
+
+	/* Freeze writers before replaying at the restart message priority. */
+	spin_lock(&boot_trace_lock);
+	boot_trace_frozen = true;
+	spin_unlock(&boot_trace_lock);
+	pr_emerg("[BPF-BOOT] 5.15.190 test: uname=%u events=%u\n",
+		 boot_name_count, boot_event_count);
+	for (i = min_t(unsigned int, boot_name_count, ARRAY_SIZE(boot_names));
+	     i; i--)
+		pr_emerg("[BPF-BOOT] %s\n",
+			 boot_names[(boot_name_count - i) % ARRAY_SIZE(boot_names)]);
+	for (i = min_t(unsigned int, boot_event_count, ARRAY_SIZE(boot_events));
+	     i; i--)
+		pr_emerg("[BPF-BOOT] %s\n",
+			 boot_events[(boot_event_count - i) % ARRAY_SIZE(boot_events)]);
+}
+
 /**
  *	kernel_restart - reboot the system
  *	@cmd: pointer to buffer containing command to execute for restart
@@ -244,6 +329,8 @@ void kernel_restart(char *cmd)
 	kernel_restart_prepare(cmd);
 	migrate_to_reboot_cpu();
 	syscore_shutdown();
+	if (cmd && !strcmp(cmd, "netd1shot-fail"))
+		dump_netd_boot_trace();
 	if (!cmd)
 		pr_emerg("Restarting system\n");
 	else

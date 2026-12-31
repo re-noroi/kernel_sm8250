@@ -39,6 +39,7 @@
 #include <linux/delayacct.h>
 #include <linux/cgroup.h>
 #include <linux/syscalls.h>
+#include <linux/bpf_boot.h>
 #include <linux/signal.h>
 #include <linux/posix-timers.h>
 #include <linux/cn_proc.h>
@@ -962,6 +963,8 @@ void __noreturn do_exit(long code)
 		tty_audit_exit();
 	audit_free(tsk);
 
+	netd_boot_trace("exit status=%ld signal=%ld", (code >> 8) & 255,
+			code & 127);
 	tsk->exit_code = code;
 	taskstats_exit(tsk, group_dead);
 

@@ -10,6 +10,7 @@
  * General Public License for more details.
  */
 #include <linux/bpf.h>
+#include <linux/bpf_boot.h>
 #include <linux/bpf-cgroup.h>
 #include <linux/rcupdate_trace.h>
 #include <linux/memcontrol.h>
@@ -3326,12 +3327,16 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 	union bpf_attr attr;
 	int err;
 
-	if (sysctl_unprivileged_bpf_disabled && !capable(CAP_SYS_ADMIN))
+	if (sysctl_unprivileged_bpf_disabled && !capable(CAP_SYS_ADMIN)) {
+		netd_boot_trace("bpf cmd=%d unprivileged disabled", cmd);
 		return -EPERM;
+	}
 
 	err = bpf_check_uarg_tail_zero(uattr, sizeof(attr), size);
-	if (err)
+	if (err) {
+		netd_boot_trace("bpf cmd=%d tail ret=%d", cmd, err);
 		return err;
+	}
 	size = min_t(u32, size, sizeof(attr));
 
 	/* copy attributes from user space, may be less than sizeof(bpf_attr) */
@@ -3342,8 +3347,10 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 	trace_android_vh_check_bpf_syscall(cmd, &attr, size);
 
 	err = security_bpf(cmd, &attr, size);
-	if (err < 0)
+	if (err < 0) {
+		netd_boot_trace("bpf cmd=%d security ret=%d", cmd, err);
 		return err;
+	}
 
 	switch (cmd) {
 	case BPF_MAP_CREATE:
@@ -3436,5 +3443,12 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 		break;
 	}
 
+	if (cmd == BPF_PROG_ATTACH)
+		netd_boot_trace("attach type=%u ret=%d", attr.attach_type, err);
+	else if (cmd == BPF_PROG_QUERY)
+		netd_boot_trace("query type=%u ret=%d", attr.query.attach_type,
+				err);
+	else
+		netd_boot_trace("bpf cmd=%d ret=%d", cmd, err);
 	return err;
 }

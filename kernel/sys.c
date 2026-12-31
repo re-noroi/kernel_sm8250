@@ -10,6 +10,7 @@
 #include <linux/utsname.h>
 #include <linux/mman.h>
 #include <linux/reboot.h>
+#include <linux/bpf_boot.h>
 #include <linux/prctl.h>
 #include <linux/highuid.h>
 #include <linux/fs.h>
@@ -1282,9 +1283,10 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	memcpy(&tmp, utsname(), sizeof(tmp));
 	up_read(&uts_sem);
 
-	/* QPR2 selects the plain BPF objects through 6.6.117. */
+	/* Temporary comparison with the Android 17 booting version. */
 	if (use_android_bpf_release())
-		strscpy_pad(tmp.release, "6.6.117", sizeof(tmp.release));
+		strscpy_pad(tmp.release, "5.15.190", sizeof(tmp.release));
+	bpf_boot_uname(tmp.release);
 
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;

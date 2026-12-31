@@ -17,6 +17,7 @@
 #include <linux/string.h>
 #include <linux/bpf.h>
 #include <linux/bpf-cgroup.h>
+#include <linux/bpf_boot.h>
 #include <net/bpf_sk_storage.h>
 #include <net/sock.h>
 
@@ -531,6 +532,7 @@ int __cgroup_bpf_query(struct cgroup *cgrp, const union bpf_attr *attr,
 	else
 		cnt = prog_list_length(progs);
 
+	netd_boot_trace("query type=%u count=%d", attr->query.attach_type, cnt);
 	if (copy_to_user(&uattr->query.attach_flags, &flags, sizeof(flags)))
 		return -EFAULT;
 	if (copy_to_user(&uattr->query.prog_cnt, &cnt, sizeof(cnt)))
@@ -1315,6 +1317,8 @@ int __cgroup_bpf_run_filter_getsockopt(struct sock *sk, int level,
 	ret = bpf_prog_run_array_cg(&cgrp->bpf, CGROUP_GETSOCKOPT,
 				    &ctx, bpf_prog_run, retval, NULL);
 	release_sock(sk);
+	netd_boot_trace("get hook native=%d bpf=%d len=%d", retval, ret,
+			ctx.optlen);
 
 	if (ret < 0)
 		goto out;
