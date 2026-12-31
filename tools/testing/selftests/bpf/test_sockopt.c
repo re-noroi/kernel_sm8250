@@ -29,6 +29,8 @@ enum sockopt_test_error {
 	DENY_LOAD,
 	DENY_ATTACH,
 	EOPNOTSUPP_GETSOCKOPT,
+	ENOPROTOOPT_GETSOCKOPT,
+	EINVAL_GETSOCKOPT,
 	EPERM_GETSOCKOPT,
 	EFAULT_GETSOCKOPT,
 	EPERM_SETSOCKOPT,
@@ -117,6 +119,47 @@ static struct sockopt_test {
 
 		.get_optlen = 1,
 		.error = EPERM_GETSOCKOPT,
+	},
+	{
+		.descr = "getsockopt: allow preserves unknown option error",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 1),
+			BPF_EXIT_INSN(),
+		},
+		.attach_type = BPF_CGROUP_GETSOCKOPT,
+		.expected_attach_type = BPF_CGROUP_GETSOCKOPT,
+		.get_level = SOL_SOCKET,
+		.get_optname = -1,
+		.get_optlen = 7,
+		.error = ENOPROTOOPT_GETSOCKOPT,
+	},
+	{
+		.descr = "getsockopt: legacy rejection overrides unknown option error",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_EXIT_INSN(),
+		},
+		.attach_type = BPF_CGROUP_GETSOCKOPT,
+		.expected_attach_type = BPF_CGROUP_GETSOCKOPT,
+		.get_level = SOL_SOCKET,
+		.get_optname = -1,
+		.get_optlen = 7,
+		.error = EPERM_GETSOCKOPT,
+	},
+	{
+		.descr = "getsockopt: rejection preserves explicit EINVAL",
+		.insns = {
+			BPF_MOV64_IMM(BPF_REG_1, -EINVAL),
+			BPF_EMIT_CALL(BPF_FUNC_set_retval),
+			BPF_MOV64_IMM(BPF_REG_0, 0),
+			BPF_EXIT_INSN(),
+		},
+		.attach_type = BPF_CGROUP_GETSOCKOPT,
+		.expected_attach_type = BPF_CGROUP_GETSOCKOPT,
+		.get_level = SOL_SOCKET,
+		.get_optname = -1,
+		.get_optlen = 7,
+		.error = EINVAL_GETSOCKOPT,
 	},
 	{
 		.descr = "getsockopt: no optval bounds check, deny loading",
@@ -1065,6 +1108,10 @@ static int run_test(int cgroup_fd, struct sockopt_test *test)
 				 optval, &optlen);
 		if (err) {
 			if (errno == EOPNOTSUPP && test->error == EOPNOTSUPP_GETSOCKOPT)
+				goto free_optval;
+			if (errno == ENOPROTOOPT && test->error == ENOPROTOOPT_GETSOCKOPT)
+				goto free_optval;
+			if (errno == EINVAL && test->error == EINVAL_GETSOCKOPT)
 				goto free_optval;
 			if (errno == EPERM && test->error == EPERM_GETSOCKOPT)
 				goto free_optval;
