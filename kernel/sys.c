@@ -1262,6 +1262,18 @@ static int override_release(char __user *release, size_t len)
 	return ret;
 }
 
+static bool use_android_bpf_release(void)
+{
+	char comm[TASK_COMM_LEN];
+
+	if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
+		return false;
+
+	get_task_comm(comm, current->group_leader);
+	return !strcmp(comm, "netbpfload") || !strcmp(comm, "bpfloader") ||
+	       !strcmp(comm, "netd");
+}
+
 SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 {
 	struct new_utsname tmp;
@@ -1269,6 +1281,11 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	down_read(&uts_sem);
 	memcpy(&tmp, utsname(), sizeof(tmp));
 	up_read(&uts_sem);
+
+	/* QPR2 selects the plain BPF objects through 6.6.117. */
+	if (use_android_bpf_release())
+		strscpy_pad(tmp.release, "6.6.117", sizeof(tmp.release));
+
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 
