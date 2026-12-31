@@ -304,8 +304,8 @@ static void dump_netd_boot_trace(void)
 	spin_lock(&boot_trace_lock);
 	boot_trace_frozen = true;
 	spin_unlock(&boot_trace_lock);
-	pr_emerg("[BPF-BOOT] 5.15.190 test: uname=%u events=%u\n",
-		 boot_name_count, boot_event_count);
+	pr_emerg("[BPF-BOOT] %s test: uname=%u events=%u\n",
+		 ANDROID_BPF_RELEASE, boot_name_count, boot_event_count);
 	for (i = min_t(unsigned int, boot_name_count, ARRAY_SIZE(boot_names));
 	     i; i--)
 		pr_emerg("[BPF-BOOT] %s\n",

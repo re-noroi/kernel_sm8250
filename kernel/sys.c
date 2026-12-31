@@ -1270,9 +1270,10 @@ static bool use_android_bpf_release(void)
 	if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
 		return false;
 
-	get_task_comm(comm, current->group_leader);
-	return !strcmp(comm, "netbpfload") || !strcmp(comm, "bpfloader") ||
-	       !strcmp(comm, "netd");
+	get_task_comm(comm, current);
+	/* The uprobestats prefix also covers the truncated uprobestatsbpfload. */
+	return strstarts(comm, "bpfloader") || strstarts(comm, "netbpfload") ||
+	       strstarts(comm, "uprobestats") || strstarts(comm, "netd");
 }
 
 SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
@@ -1283,9 +1284,9 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	memcpy(&tmp, utsname(), sizeof(tmp));
 	up_read(&uts_sem);
 
-	/* Temporary comparison with the Android 17 booting version. */
+	/* QPR2 selects the plain BPF objects through 6.6.117. */
 	if (use_android_bpf_release())
-		strscpy_pad(tmp.release, "5.15.190", sizeof(tmp.release));
+		strscpy_pad(tmp.release, ANDROID_BPF_RELEASE, sizeof(tmp.release));
 	bpf_boot_uname(tmp.release);
 
 	if (copy_to_user(name, &tmp, sizeof(tmp)))

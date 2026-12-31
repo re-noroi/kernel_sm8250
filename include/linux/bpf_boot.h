@@ -4,6 +4,8 @@
 
 #include <linux/compiler.h>
 
+#define ANDROID_BPF_RELEASE "6.6.117"
+
 void __printf(1, 2) netd_boot_trace(const char *fmt, ...);
 void bpf_boot_uname(const char *release);
 
