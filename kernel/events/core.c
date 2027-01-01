@@ -4605,6 +4605,8 @@ perf_event_delete_kernel_shared(struct perf_event *event)
 	return rc;
 }
 
+static void __perf_event_free_bpf_prog(struct perf_event *event);
+
 static void _free_event(struct perf_event *event)
 {
 	irq_work_sync(&event->pending);
@@ -4633,7 +4635,7 @@ static void _free_event(struct perf_event *event)
 			put_callchain_buffers();
 	}
 
-	perf_event_free_bpf_prog(event);
+	__perf_event_free_bpf_prog(event);
 	perf_addr_filters_splice(event, NULL);
 	kfree(event->addr_filter_ranges);
 
@@ -9044,7 +9046,7 @@ static int perf_event_set_bpf_handler(struct perf_event *event, struct bpf_prog 
 		return -EPROTO;
 	}
 
-	event->prog = prog;
+	WRITE_ONCE(event->prog, prog);
 	event->orig_overflow_handler = READ_ONCE(event->overflow_handler);
 	WRITE_ONCE(event->overflow_handler, bpf_overflow_handler);
 	return 0;
@@ -9058,7 +9060,7 @@ static void perf_event_free_bpf_handler(struct perf_event *event)
 		return;
 
 	WRITE_ONCE(event->overflow_handler, event->orig_overflow_handler);
-	event->prog = NULL;
+	WRITE_ONCE(event->prog, NULL);
 	bpf_prog_put(prog);
 }
 #else
@@ -9095,8 +9097,14 @@ static int __perf_event_set_bpf_prog(struct perf_event *event,
 {
 	bool is_kprobe, is_tracepoint, is_syscall_tp;
 
-	if (!perf_event_is_tracing(event))
-		return perf_event_set_bpf_handler(event, prog);
+	if (!perf_event_is_tracing(event)) {
+		int ret;
+
+		mutex_lock(&event->child_mutex);
+		ret = perf_event_set_bpf_handler(event, prog);
+		mutex_unlock(&event->child_mutex);
+		return ret;
+	}
 
 	is_kprobe = event->tp_event->flags & TRACE_EVENT_FL_UKPROBE;
 	is_tracepoint = event->tp_event->flags & TRACE_EVENT_FL_TRACEPOINT;
@@ -9137,7 +9145,7 @@ int perf_event_set_bpf_prog(struct perf_event *event, struct bpf_prog *prog)
 	return ret;
 }
 
-void perf_event_free_bpf_prog(struct perf_event *event)
+static void __perf_event_free_bpf_prog(struct perf_event *event)
 {
 	if (!perf_event_is_tracing(event)) {
 		perf_event_free_bpf_handler(event);
@@ -9167,10 +9175,17 @@ int perf_event_set_bpf_prog(struct perf_event *event, struct bpf_prog *prog)
 	return -ENOENT;
 }
 
-void perf_event_free_bpf_prog(struct perf_event *event)
+static void __perf_event_free_bpf_prog(struct perf_event *event)
 {
 }
 #endif /* CONFIG_EVENT_TRACING */
+
+void perf_event_free_bpf_prog(struct perf_event *event)
+{
+	mutex_lock(&event->child_mutex);
+	__perf_event_free_bpf_prog(event);
+	mutex_unlock(&event->child_mutex);
+}
 
 #ifdef CONFIG_HAVE_HW_BREAKPOINT
 void perf_bp_event(struct perf_event *bp, void *data)
@@ -10623,6 +10638,10 @@ perf_event_alloc(struct perf_event_attr *attr, int cpu,
 		event->clock = parent_event->clock;
 
 	if (!overflow_handler && parent_event) {
+#if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_EVENT_TRACING)
+		/* Nested inheritance may hold a different context mutex. */
+		mutex_lock(&parent_event->child_mutex);
+#endif
 		overflow_handler = parent_event->overflow_handler;
 		context = parent_event->overflow_handler_context;
 #if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_EVENT_TRACING)
@@ -10630,6 +10649,7 @@ perf_event_alloc(struct perf_event_attr *attr, int cpu,
 			struct bpf_prog *prog = bpf_prog_inc(parent_event->prog);
 
 			if (IS_ERR(prog)) {
+				mutex_unlock(&parent_event->child_mutex);
 				err = PTR_ERR(prog);
 				goto err_ns;
 			}
@@ -10637,6 +10657,7 @@ perf_event_alloc(struct perf_event_attr *attr, int cpu,
 			event->orig_overflow_handler =
 				parent_event->orig_overflow_handler;
 		}
+		mutex_unlock(&parent_event->child_mutex);
 #endif
 	}
 
@@ -10749,6 +10770,10 @@ err_pmu:
 		event->destroy(event);
 	module_put(pmu->module);
 err_ns:
+#if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_EVENT_TRACING)
+	if (event->prog)
+		bpf_prog_put(event->prog);
+#endif
 	if (is_cgroup_event(event))
 		perf_detach_cgroup(event);
 	if (event->ns)
@@ -12047,9 +12072,6 @@ inherit_event(struct perf_event *parent_event,
 	}
 
 	child_event->ctx = child_ctx;
-	child_event->overflow_handler = parent_event->overflow_handler;
-	child_event->overflow_handler_context
-		= parent_event->overflow_handler_context;
 
 	/*
 	 * Precalculate sample_data sizes
